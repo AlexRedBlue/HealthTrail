@@ -16,7 +16,8 @@ local DEFAULTS = {
     majorTickColor = { 0.2, 0.2, 0.2, 0.9 }, -- thick lines: slightly darker grey
     minimap = { hide = false, angle = 225 }, -- angle in degrees around the minimap
     maxTickLines = 100,                    -- thin lines made per bar (coverage vs. frames)
-    majorEvery = 10,                       -- a thick line every N thin lines: 10, 4 or 2
+    majorEvery = 4,                        -- a thick line every N thin lines: 10, 4 or 2
+    autoLevelSpacing = false,              -- re-apply the level spacing table on level up
     -- Per mob type: preset = "default" or a percent of the default spacing
     -- ("10" .. "1000", see ns.TICK_PRESETS), or "custom" (uses `custom`).
     -- These set the THICK line spacing; thin = thick / majorEvery.
@@ -60,13 +61,58 @@ ns.MAX_CUSTOM_SPACING = 10000000
 ns.MIN_TICK_LINES, ns.MAX_TICK_LINES = 50, 500
 ns.MAJOR_EVERY_CHOICES = { 10, 4, 2 }
 
--- Thin lines per thick line, from the saved setting (falls back to 10).
+-- Thin lines per thick line, from the saved setting (falls back to the default).
 function ns.MajorEvery()
     local n = ns.db.majorEvery
     for _, choice in ipairs(ns.MAJOR_EVERY_CHOICES) do
         if n == choice then return n end
     end
-    return 10
+    return DEFAULTS.majorEvery
+end
+
+-- Thick-line spacing for normal mobs by character level. The last row also
+-- covers every level above it. Other mob types use LEVEL_RATIO times this.
+local LEVEL_SPACING = {
+    { maxLevel = 10, normal = 100 },
+    { maxLevel = 20, normal = 200 },
+    { maxLevel = 30, normal = 400 },
+    { maxLevel = 40, normal = 800 },
+    { maxLevel = 50, normal = 1500 },
+    { maxLevel = 60, normal = 2500 },
+}
+local LEVEL_RATIO = { player = 1, normal = 1, elite = 4, boss = 10 }
+
+-- { player = n, normal = n, elite = n, boss = n } thick spacing for a level.
+function ns.LevelSpacing(level)
+    level = tonumber(level) or 1
+    local row = LEVEL_SPACING[#LEVEL_SPACING]
+    for _, r in ipairs(LEVEL_SPACING) do
+        if level <= r.maxLevel then row = r; break end
+    end
+    local spacing = {}
+    for kind, ratio in pairs(LEVEL_RATIO) do spacing[kind] = row.normal * ratio end
+    return spacing
+end
+
+-- The character's level (a plain number for the player; guarded anyway).
+function ns.PlayerLevel()
+    local level = UnitLevel("player")
+    if issecretvalue and issecretvalue(level) then return nil end
+    return tonumber(level)
+end
+
+-- Set every mob type to Custom with the spacing for `level` (default: the
+-- character's current level), then redraw. Returns the level used.
+function ns.ApplyLevelSpacing(level)
+    level = tonumber(level) or ns.PlayerLevel()
+    if not level then return end
+    for kind, thick in pairs(ns.LevelSpacing(level)) do
+        local s = ns.db.tickSpacing[kind]
+        s.preset = "custom"
+        s.custom = thick
+    end
+    if ns.Refresh then ns.Refresh() end
+    return level
 end
 
 -- Thin and thick line spacing for a mob type from the saved settings.
@@ -98,8 +144,17 @@ local EASE = Enum.StatusBarInterpolation and Enum.StatusBarInterpolation.Exponen
 -- Finding the health bar
 ---------------------------------------------------------------------------
 
+-- Some frames on a plate (e.g. Blizzard aura buttons that Platynator shows)
+-- report IsForbidden() == false yet still error when inspected by an addon,
+-- so every check on another addon's frame is wrapped in pcall.
+local function CheckStatusBar(obj)
+    return obj.GetObjectType and obj:GetObjectType() == "StatusBar"
+end
+
 local function IsStatusBar(obj)
-    return obj and obj.GetObjectType and obj:GetObjectType() == "StatusBar"
+    if type(obj) ~= "table" then return false end
+    local ok, result = pcall(CheckStatusBar, obj)
+    return ok and result or false
 end
 
 local function Usable(bar)
@@ -111,22 +166,33 @@ end
 -- "health") holds the real bar in `statusBar`. Its bars are unnamed and it has
 -- invisible absorb/cutaway bars of the same size, so the scan can't tell them
 -- apart. Its background and border mask live on the widget, not the bar.
-local function PlatynatorHealthBar(plate)
-    for _, display in ipairs({ plate:GetChildren() }) do
-        if not display:IsForbidden() and type(display.widgets) == "table" and display:IsVisible() then
-            for _, w in ipairs(display.widgets) do
-                local d = type(w) == "table" and w.details
-                if type(d) == "table" and d.kind == "health" and Usable(w.statusBar) then
-                    return w.statusBar, {
-                        layout = "Platynator",
-                        bg = w.background,
-                        clipMask = w.mask,
-                        followRange = true, -- its max includes absorb shields
-                    }
-                end
-            end
+-- Returns the bar and info, or nil plus `true` if this is a Platynator plate
+-- without a usable health bar (so the generic scan shouldn't guess).
+local function PlatynatorDisplayBar(display)
+    if display:IsForbidden() or type(display.widgets) ~= "table" then return end
+    if not display:IsVisible() then return nil, true end
+    for _, w in ipairs(display.widgets) do
+        local d = type(w) == "table" and w.details
+        if type(d) == "table" and d.kind == "health" and Usable(w.statusBar) then
+            return w.statusBar, {
+                layout = "Platynator",
+                bg = w.background,
+                clipMask = w.mask,
+                followRange = true, -- its max includes absorb shields
+            }
         end
     end
+    return nil, true
+end
+
+local function PlatynatorHealthBar(plate)
+    local isPlatynator = false
+    for _, display in ipairs({ plate:GetChildren() }) do
+        local ok, bar, info = pcall(PlatynatorDisplayBar, display)
+        if ok and bar then return bar, info end
+        if ok and info == true then isPlatynator = true end
+    end
+    return nil, isPlatynator
 end
 
 -- Threat Plates keeps its frame in plate.TPFrame and the bar in
@@ -148,6 +214,7 @@ end
 local function KnownHealthBar(plate)
     local bar, info = PlatynatorHealthBar(plate)
     if bar then return bar, info end
+    if info == true then return nil, nil, true end -- Platynator plate, no health bar shown
     bar, info = ThreatPlatesHealthBar(plate)
     if bar then return bar, info end
     local candidates = {}
@@ -168,20 +235,27 @@ end
 
 -- Fallback for other addons: the widest visible status bar on the plate
 -- that isn't obviously a cast or power bar.
-local function ScanForHealthBar(frame, depth, best)
+local ScanForHealthBar
+
+local function ScanChild(child, depth, best)
+    if child:IsForbidden() or child.isHealthTrail then return best end
+    if Usable(child) then
+        local name = (child:GetName() or ""):lower()
+        if not name:find("cast") and not name:find("power") then
+            if not best or child:GetWidth() > best:GetWidth() then
+                best = child
+            end
+        end
+    end
+    return ScanForHealthBar(child, depth + 1, best)
+end
+
+function ScanForHealthBar(frame, depth, best)
     if depth > 5 then return best end
     for _, child in ipairs({ frame:GetChildren() }) do
-        if not child:IsForbidden() and not child.isHealthTrail then
-            if Usable(child) then
-                local name = (child:GetName() or ""):lower()
-                if not name:find("cast") and not name:find("power") then
-                    if not best or child:GetWidth() > best:GetWidth() then
-                        best = child
-                    end
-                end
-            end
-            best = ScanForHealthBar(child, depth + 1, best)
-        end
+        -- A child that errors when inspected is skipped (see IsStatusBar).
+        local ok, result = pcall(ScanChild, child, depth, best)
+        if ok then best = result end
     end
     return best
 end
@@ -519,8 +593,8 @@ local function Attach(unit)
     local plate = C_NamePlate.GetNamePlateForUnit(unit)
     if not plate or plate:IsForbidden() then return end
 
-    local host, info = KnownHealthBar(plate)
-    if not host then host = ScanForHealthBar(plate, 1, nil) end
+    local host, info, noScan = KnownHealthBar(plate)
+    if not host and not noScan then host = ScanForHealthBar(plate, 1, nil) end
     if not host then return end
 
     local t = GetTrail(plate, host, info)
@@ -620,6 +694,40 @@ function ns.ResetDefaults()
 end
 
 ---------------------------------------------------------------------------
+-- First-load question: update tick spacing automatically on level up?
+-- Asked once per character. db.autoLevelAsked isn't in DEFAULTS, so
+-- "Reset to defaults" doesn't ask again.
+---------------------------------------------------------------------------
+
+local function AskAutoLevel()
+    if db.autoLevelAsked or not StaticPopupDialogs or not StaticPopup_Show then return end
+    StaticPopupDialogs.HEALTHTRAIL_AUTO_LEVEL = {
+        text = "Health Trail\n\nSet health tick spacing to suit your level now, and update it " ..
+            "automatically every time you level up?\n\nYou can change this later in the options " ..
+            "(Spacing by level).",
+        button1 = YES or "Yes",
+        button2 = NO or "No",
+        OnShow = function() db.autoLevelAsked = true end,
+        OnAccept = function()
+            db.autoLevelSpacing = true
+            local level = ns.ApplyLevelSpacing()
+            if level then
+                print(("Health Trail: tick spacing set for level %d; it will update when you level up."):format(level))
+            end
+        end,
+        OnCancel = function()
+            db.autoLevelSpacing = false
+            if ns.RefreshOptions then ns.RefreshOptions() end
+        end,
+        timeout = 0,
+        whileDead = true,
+        hideOnEscape = true,
+        preferredIndex = 3,
+    }
+    StaticPopup_Show("HEALTHTRAIL_AUTO_LEVEL")
+end
+
+---------------------------------------------------------------------------
 -- Events
 ---------------------------------------------------------------------------
 
@@ -630,12 +738,19 @@ f:RegisterEvent("NAME_PLATE_UNIT_REMOVED")
 f:RegisterEvent("UNIT_HEALTH")
 f:RegisterEvent("UNIT_MAXHEALTH")
 f:RegisterEvent("UNIT_ABSORB_AMOUNT_CHANGED")
+f:RegisterEvent("PLAYER_LEVEL_UP")
+f:RegisterEvent("PLAYER_ENTERING_WORLD")
 
 f:SetScript("OnEvent", function(_, event, arg1)
     if event == "ADDON_LOADED" then
         if arg1 ~= "HealthTrail" then return end
-        HealthTrailDB = HealthTrailDB or {}
-        db = HealthTrailDB
+        -- Settings are per character (HealthTrailCharDB). HealthTrailDB holds
+        -- the settings from before that change, account wide: a character
+        -- with no settings of its own starts from a copy of them.
+        if type(HealthTrailCharDB) ~= "table" then
+            HealthTrailCharDB = type(HealthTrailDB) == "table" and Copy(HealthTrailDB) or {}
+        end
+        db = HealthTrailCharDB
         if not db.version then
             -- Pre-options builds saved black tick colours; start from the new grey.
             db.tickColor, db.majorTickColor = nil, nil
@@ -667,7 +782,19 @@ f:SetScript("OnEvent", function(_, event, arg1)
         end)
     elseif event == "NAME_PLATE_UNIT_REMOVED" then
         Detach(arg1)
-    elseif arg1 and arg1:find("^nameplate") then
+    elseif event == "PLAYER_ENTERING_WORLD" then
+        -- Once per session, a moment after the loading screen.
+        f:UnregisterEvent("PLAYER_ENTERING_WORLD")
+        C_Timer.After(3, AskAutoLevel)
+    elseif event == "PLAYER_LEVEL_UP" then
+        -- arg1 is the new level (UnitLevel may not have caught up yet).
+        if db.autoLevelSpacing then
+            local level = ns.ApplyLevelSpacing(arg1)
+            if level then
+                print(("Health Trail: tick spacing updated for level %d."):format(level))
+            end
+        end
+    elseif type(arg1) == "string" and arg1:find("^nameplate") then
         OnHealth(arg1, event)
     end
 end)

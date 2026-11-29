@@ -5,6 +5,7 @@
 ## Category: Nameplates
 ## X-Curse-Project-ID: 1799778
 ## SavedVariables: HealthTrailDB
+## SavedVariablesPerCharacter: HealthTrailCharDB
 ## IconTexture: Interface\Icons\Spell_Holy_FlashHeal
 ## AddonCompartmentFunc: HealthTrail_OnAddonCompartmentClick
 
