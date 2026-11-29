@@ -634,8 +634,13 @@ f:RegisterEvent("UNIT_ABSORB_AMOUNT_CHANGED")
 f:SetScript("OnEvent", function(_, event, arg1)
     if event == "ADDON_LOADED" then
         if arg1 ~= "HealthTrail" then return end
-        HealthTrailDB = HealthTrailDB or {}
-        db = HealthTrailDB
+        -- Settings are per character (HealthTrailCharDB). HealthTrailDB holds
+        -- the settings from before that change, account wide: a character
+        -- with no settings of its own starts from a copy of them.
+        if type(HealthTrailCharDB) ~= "table" then
+            HealthTrailCharDB = type(HealthTrailDB) == "table" and Copy(HealthTrailDB) or {}
+        end
+        db = HealthTrailCharDB
         if not db.version then
             -- Pre-options builds saved black tick colours; start from the new grey.
             db.tickColor, db.majorTickColor = nil, nil

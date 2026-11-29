@@ -14,7 +14,7 @@ A lingering **"health lost"** trail for nameplates. When a mob takes damage, its
 
 ## Usage
 
-Install and play - no setup needed. To change settings, left-click the minimap button, type `/healthtrail`, or find Health Trail in the game's AddOns settings.
+Install and play - no setup needed. To change settings, left-click the minimap button, type `/healthtrail`, or find Health Trail in the game's AddOns settings. Settings are saved per character.
 
 Minimap button: **left-click** opens options, **right-click** toggles health ticks, **drag** moves it around the minimap.
 
