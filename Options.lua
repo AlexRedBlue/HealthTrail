@@ -408,6 +408,46 @@ local function CreateWindow()
         function(v) if ns.SetMinimapShown then ns.SetMinimapShown(v) end end)
     showMinimap:SetPoint("TOPLEFT", mapHeader, "BOTTOMLEFT", 0, -6)
 
+    -- Left column: Spacing by level
+    local levelHeader = Header(f, "Spacing by level", showMinimap, -20)
+
+    -- Shows what the button would set for the character's current level.
+    local levelInfo = CreateFrame("Frame", nil, f)
+    levelInfo:SetSize(COLUMN_WIDTH, 30)
+    levelInfo:SetPoint("TOPLEFT", levelHeader, "BOTTOMLEFT", 0, -8)
+    local levelText = levelInfo:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    levelText:SetPoint("TOPLEFT")
+    levelText:SetWidth(COLUMN_WIDTH)
+    levelText:SetJustifyH("LEFT")
+    function levelInfo:Refresh()
+        local level = ns.PlayerLevel()
+        if not level then levelText:SetText(""); return end
+        local s = ns.LevelSpacing(level)
+        levelText:SetText(("Level %d: players and normal mobs %s, elites %s, bosses %s (thick lines)")
+            :format(level, Num(s.normal), Num(s.elite), Num(s.boss)))
+    end
+    controls[#controls + 1] = levelInfo
+
+    local levelButton = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+    levelButton:SetSize(200, 24)
+    levelButton:SetPoint("TOPLEFT", levelInfo, "BOTTOMLEFT", 0, -4)
+    levelButton:SetText("Set spacing for my level")
+    levelButton:SetScript("OnClick", function() ns.ApplyLevelSpacing() end)
+    AddTooltip(levelButton, "Set spacing for my level",
+        "Sets every mob type to Custom with thick-line spacing for your level, replacing your current " ..
+        "Custom values. Levels 1-10: 100, 11-20: 200, 21-30: 400, 31-40: 800, 41-50: 1,500, 51+: 2,500 " ..
+        "for players and normal mobs; elites 4x and bosses 10x that.")
+
+    local autoLevel = CreateCheck(f, "Update automatically on level up",
+        "Each time you gain a level, set the spacing for your new level (as the button does). " ..
+        "Turning this on also applies it now.",
+        function() return ns.db.autoLevelSpacing end,
+        function(v)
+            ns.db.autoLevelSpacing = v
+            if v then ns.ApplyLevelSpacing() end
+        end)
+    autoLevel:SetPoint("TOPLEFT", levelButton, "BOTTOMLEFT", -4, -6)
+
     -- Right column: Health ticks
     local tickHeader = Header(f, "Health ticks", right, 0)
 
