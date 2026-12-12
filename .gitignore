@@ -1,3 +1,7 @@
 # Local dev tools
 deploy.ps1
 deploy.cmd
+
+# Editor and Claude Code settings
+.claude/
+.vscode/
