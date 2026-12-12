@@ -45,7 +45,8 @@ end
 -- Controls
 ---------------------------------------------------------------------------
 
-local function CreateCheck(parent, label, tooltip, get, set)
+-- title: the tooltip's heading, for a checkbox with no label of its own.
+local function CreateCheck(parent, label, tooltip, get, set, title)
     local cb = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
     cb:SetSize(26, 26)
     local text = cb.Text or cb.text
@@ -55,7 +56,7 @@ local function CreateCheck(parent, label, tooltip, get, set)
     end
     text:SetText(label)
     cb:SetScript("OnClick", function(self) set(self:GetChecked() and true or false) end)
-    AddTooltip(cb, label, tooltip)
+    AddTooltip(cb, title or label, tooltip)
     function cb:Refresh() self:SetChecked(get()) end
     controls[#controls + 1] = cb
     return cb
@@ -399,17 +400,8 @@ local function CreateWindow()
         "Colour of the empty part of the health bar.", "bgColor")
     bgColor:SetPoint("TOPLEFT", trailColor, "BOTTOMLEFT", 0, -8)
 
-    -- Left column: Minimap
-    local mapHeader = Header(f, "Minimap", bgColor, -24, -4)
-
-    local showMinimap = CreateCheck(f, "Show minimap button",
-        "Left-click the button to open these options, right-click to toggle health ticks, drag to move it.",
-        function() return not ns.db.minimap.hide end,
-        function(v) if ns.SetMinimapShown then ns.SetMinimapShown(v) end end)
-    showMinimap:SetPoint("TOPLEFT", mapHeader, "BOTTOMLEFT", 0, -6)
-
     -- Left column: Spacing by level
-    local levelHeader = Header(f, "Spacing by level", showMinimap, -20)
+    local levelHeader = Header(f, "Spacing by level", bgColor, -24, -4)
 
     -- Shows what the button would set for the character's current level.
     local levelInfo = CreateFrame("Frame", nil, f)
@@ -448,47 +440,46 @@ local function CreateWindow()
         end)
     autoLevel:SetPoint("TOPLEFT", levelButton, "BOTTOMLEFT", -4, -6)
 
-    -- Left column: Frames (two columns of checkboxes)
+    -- Left column: Frames (one row per group, with trail and ticks checkboxes)
     local framesHeader = Header(f, "Frames", autoLevel, -20, 4)
-    local half = math.ceil(#ns.FRAME_GROUPS / 2)
-    local firstInColumn, above
+    local ROW_HEIGHT, TRAIL_X, TICKS_X = 24, 130, 190
     for i, g in ipairs(ns.FRAME_GROUPS) do
         local key = g.key
-        local cb = CreateCheck(f, g.label,
-            "Show the trail on " .. g.label:lower() ..
-            (key == "nameplates" and "." or " frames (Blizzard's default frames)."),
+        local y = -22 - (i - 1) * ROW_HEIGHT
+        local name = f:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+        name:SetPoint("TOPLEFT", framesHeader, "BOTTOMLEFT", 0, y - 7)
+        name:SetText(g.label)
+
+        local where = key == "nameplates" and "nameplates"
+            or (g.label:lower() .. " frames (Blizzard's default frames)")
+        local trail = CreateCheck(f, "", "Show the lingering trail on " .. where .. ".",
             function() return ns.db.frames[key] end,
-            function(v) ns.SetFrameGroup(key, v) end)
-        if i == 1 then
-            cb:SetPoint("TOPLEFT", framesHeader, "BOTTOMLEFT", 0, -6)
-            firstInColumn = cb
-        elseif i == half + 1 then
-            cb:SetPoint("TOPLEFT", firstInColumn, "TOPLEFT", 145, 0)
-        else
-            cb:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, 0)
+            function(v) ns.SetFrameGroup(key, v) end,
+            g.label .. ": trail")
+        trail:SetPoint("TOPLEFT", framesHeader, "BOTTOMLEFT", TRAIL_X, y)
+        local ticks = CreateCheck(f, "",
+            "Show health ticks on " .. where .. ": thin half-height lines, and a thick full-height line " ..
+            "every few thin lines. Not drawn on bars that fill vertically or right to left.",
+            function() return ns.db.ticks[key] end,
+            function(v) ns.SetGroupTicks(key, v) end,
+            g.label .. ": health ticks")
+        ticks:SetPoint("TOPLEFT", framesHeader, "BOTTOMLEFT", TICKS_X, y)
+
+        if i == 1 then -- column headings, centred over the checkboxes
+            for _, col in ipairs({ { trail, "Trail" }, { ticks, "Ticks" } }) do
+                local heading = f:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+                heading:SetPoint("BOTTOM", col[1], "TOP", 0, 0)
+                heading:SetText(col[2])
+            end
         end
-        above = cb
     end
 
-    -- Right column: Health ticks
+    -- Right column: Health ticks (turned on per group under Frames)
     local tickHeader = Header(f, "Health ticks", right, 0)
-
-    local showTicks = CreateCheck(f, "Show on nameplates",
-        "Vertical lines on the filled part of the health bar: thin half-height lines, and a thick full-height line every few thin lines (see 'Thick line every').",
-        function() return ns.db.showTicks end,
-        function(v) ns.SetShowTicks(v) end)
-    showTicks:SetPoint("TOPLEFT", tickHeader, "BOTTOMLEFT", 0, -6)
-
-    local unitFrameTicks = CreateCheck(f, "Show on unit frames",
-        "Health ticks on the player, target, focus, party, raid and boss frames. Not drawn on bars that " ..
-        "fill vertically or right to left.",
-        function() return ns.db.unitFrameTicks end,
-        function(v) ns.SetUnitFrameTicks(v) end)
-    unitFrameTicks:SetPoint("TOPLEFT", showTicks, "BOTTOMLEFT", 0, 0)
 
     local tickColor = CreateColor(f, "Thin line colour",
         "Colour of the half-height lines.", "tickColor")
-    tickColor:SetPoint("TOPLEFT", unitFrameTicks, "BOTTOMLEFT", 4, -6)
+    tickColor:SetPoint("TOPLEFT", tickHeader, "BOTTOMLEFT", 4, -12)
 
     local majorTickColor = CreateColor(f, "Thick line colour",
         "Colour of the full-height lines.", "majorTickColor")
@@ -540,6 +531,16 @@ local function CreateWindow()
         row:SetPoint("TOPLEFT", previous, "BOTTOMLEFT", 0, previous == spacingLabel and -8 or -6)
         previous = row
     end
+
+    -- Right column: Minimap
+    local mapHeader = Header(f, "Minimap", previous, -20, -4)
+
+    local showMinimap = CreateCheck(f, "Show minimap button",
+        "Left-click the button to open these options, right-click to toggle nameplate health ticks, " ..
+        "drag to move it.",
+        function() return not ns.db.minimap.hide end,
+        function(v) if ns.SetMinimapShown then ns.SetMinimapShown(v) end end)
+    showMinimap:SetPoint("TOPLEFT", mapHeader, "BOTTOMLEFT", 0, -6)
 
     -- Reset
     local reset = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")

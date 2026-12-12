@@ -5,22 +5,22 @@
 
 local _, ns = ... -- shared with Options.lua and Minimap.lua
 
-local DB_VERSION = 2
+local DB_VERSION = 3
 
 local DEFAULTS = {
     linger = 0.6,                        -- seconds the lost chunk holds before draining
     trailColor = { 1, 0.85, 0.5, 0.9 },    -- pale gold
     bgColor = { 0, 0, 0, 0.6 },            -- replaces the host bar's background
-    showTicks = true,                      -- vertical divider lines on the health bar
     tickColor = { 0.25, 0.25, 0.25, 0.7 }, -- thin lines: dark grey
     majorTickColor = { 0.2, 0.2, 0.2, 0.9 }, -- thick lines: slightly darker grey
     minimap = { hide = false, angle = 225 }, -- angle in degrees around the minimap
     maxTickLines = 100,                    -- thin lines made per bar (coverage vs. frames)
     majorEvery = 4,                        -- a thick line every N thin lines: 10, 4 or 2
     autoLevelSpacing = false,              -- re-apply the level spacing table on level up
-    unitFrameTicks = true,                 -- ticks on unit frames (showTicks covers nameplates)
-    -- Which frames get a trail (see ns.FRAME_GROUPS).
+    -- Per frame group (see ns.FRAME_GROUPS): which get a trail, and which get
+    -- health ticks (vertical divider lines). Each can be on without the other.
     frames = { nameplates = true, player = true, target = true, party = true, raid = true, boss = true },
+    ticks = { nameplates = true, player = true, target = true, party = true, raid = true, boss = true },
     -- Per mob type: preset = "default" or a percent of the default spacing
     -- ("10" .. "1000", see ns.TICK_PRESETS), or "custom" (uses `custom`).
     -- These set the THICK line spacing; thin = thick / majorEvery.
@@ -291,6 +291,8 @@ local KNOWN_BG_KEYS = { "bgTexture", "background", "Background", "bg" }
 
 -- Hide the host bar's own background textures so the trail behind shows through.
 local function HideHostBackground(host, info)
+    -- drawOnHost: the trail is drawn on the bar, above its background.
+    if info and info.drawOnHost then return end
     if info and info.bg and info.bg.SetAlpha then
         info.bg:SetAlpha(0)
         return
@@ -444,10 +446,14 @@ local function SetTicksMax(t, unit)
     end
 end
 
--- Nameplates follow showTicks; unit frames have their own setting.
+-- Each frame group has its own trail and ticks settings. A group is attached
+-- when either is on; with the trail off its fill is hidden (see ShowTrailFill).
 local function TicksWanted(t)
-    if t.group == "nameplates" then return db.showTicks end
-    return db.unitFrameTicks
+    return db.ticks[t.group] and true or false
+end
+
+local function GroupWanted(group)
+    return (db.frames[group] or db.ticks[group]) and true or false
 end
 
 -- Lines are anchored for a bar that fills left to right.
@@ -615,21 +621,52 @@ local function HookHost(host, info)
     end
 end
 
+-- The atlas of the host's fill, for info.matchFill (nil if it has none).
+local function FillAtlas(host)
+    local fill = host:GetStatusBarTexture()
+    if not fill or not fill.GetAtlas then return nil end
+    local ok, atlas = pcall(fill.GetAtlas, fill)
+    atlas = ok and Plain(atlas) or nil
+    if type(atlas) ~= "string" or atlas == "" then return nil end
+    return atlas
+end
+
+-- Colours, and for info.matchFill the shape: Blizzard's player and target
+-- bars use shaped artwork with transparent edges, so a plain rectangle shows
+-- past them. The trail and its background then use the same atlas,
+-- desaturated and tinted with the trail and background colours.
+local function ApplyTrailLook(t)
+    local fill, bg = t.bar:GetStatusBarTexture(), t.bar.bg
+    local atlas = t.info and t.info.matchFill and FillAtlas(t.host) or nil
+    if atlas ~= t.shapeAtlas then
+        t.shapeAtlas = atlas
+        if atlas then
+            fill:SetAtlas(atlas)
+            bg:SetAtlas(atlas)
+        else
+            fill:SetTexture(WHITE)
+            bg:SetTexture(WHITE)
+        end
+        fill:SetDesaturated(atlas and true or false)
+        bg:SetDesaturated(atlas and true or false)
+    end
+    t.bar:SetStatusBarColor(unpack(db.trailColor))
+    bg:SetVertexColor(unpack(db.bgColor))
+end
+
 local function GetTrail(owner, host, info)
     local t = trails[owner]
     if not t then
         local bar = CreateFrame("StatusBar")
         bar.isHealthTrail = true
-        bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
+        bar:SetStatusBarTexture(WHITE)
         local bg = bar:CreateTexture(nil, "BACKGROUND")
+        bg:SetTexture(WHITE)
         bg:SetAllPoints()
         bar.bg = bg
         t = { bar = bar, token = 0, owner = owner }
         trails[owner] = t
     end
-
-    t.bar:SetStatusBarColor(unpack(db.trailColor))
-    t.bar.bg:SetColorTexture(unpack(db.bgColor))
 
     if t.host and t.host ~= host then
         HideTicks(t.host)
@@ -637,6 +674,7 @@ local function GetTrail(owner, host, info)
     end
     t.host = host
     t.info = info
+    ApplyTrailLook(t)
     hostTrail[host] = t
     HookHost(host, info)
     SetTrailClipMask(t, info and info.clipMask)
@@ -669,10 +707,55 @@ local function SetTrailUnit(t, unit)
     end
 end
 
+-- For info.drawOnHost: a texture on the host bar, just below its fill, that
+-- covers the (invisible) trail bar's fill, so it drains with it. Placed by the
+-- game, like the ticks, so it never reads health.
+local function HostTrailTexture(t)
+    local host, tex = t.host, t.hostTex
+    if tex and t.hostTexOn ~= host then
+        tex:Hide()
+        tex = nil
+    end
+    if not tex then
+        tex = host:CreateTexture(nil, "ARTWORK")
+        tex:SetAllPoints(t.bar:GetStatusBarTexture())
+        t.hostTex, t.hostTexOn = tex, host
+    end
+    local layer, sub = "ARTWORK", -1
+    local fill = host:GetStatusBarTexture()
+    if fill then
+        local l, s = fill:GetDrawLayer()
+        l, s = Plain(l), Plain(s)
+        if l and s then layer, sub = l, math.max(s - 1, -8) end
+    end
+    tex:SetDrawLayer(layer, sub)
+    return tex
+end
+
+-- Show or hide the trail itself (its group's trail setting). With the trail
+-- off, a trail bar keeps its background (it stands in for the host's hidden
+-- one) but its fill is invisible.
+local function ShowTrailFill(t)
+    local on = db.frames[t.group] and true or false
+    local fill = t.bar:GetStatusBarTexture()
+    if t.info and t.info.drawOnHost then
+        fill:SetAlpha(0)       -- the trail bar only positions the texture
+        t.bar.bg:SetAlpha(0)   -- the frame's own background stays
+        local tex = HostTrailTexture(t)
+        tex:SetColorTexture(unpack(db.trailColor))
+        tex:SetShown(on)
+    else
+        fill:SetAlpha(on and 1 or 0)
+        t.bar.bg:SetAlpha(1)
+        if t.hostTex then t.hostTex:Hide() end
+    end
+end
+
 -- Put a trail behind `host` showing `unit`, for a nameplate or unit frame.
 local function AttachTo(owner, host, info, unit, group)
     local t = GetTrail(owner, host, info)
     t.group = group
+    ShowTrailFill(t)
     SetTrailUnit(t, unit)
     HideHostBackground(host, info)
     Snap(t, unit)
@@ -690,10 +773,11 @@ local function DetachFrom(owner)
     t.tickTier = nil
     deferredTicks[t] = nil
     HideTicks(t.host)
+    if t.hostTex then t.hostTex:Hide() end
 end
 
 local function Attach(unit)
-    if not db.frames.nameplates then return end
+    if not GroupWanted("nameplates") then return end
     local plate = C_NamePlate.GetNamePlateForUnit(unit)
     if not plate or plate:IsForbidden() then return end
 
@@ -768,6 +852,29 @@ local function FindFrameBar(frame, fallback)
     if IsStatusBar(bar) then return bar end
 end
 
+-- Blizzard's player, target, focus, party and boss bars are taller than they
+-- look: a HealthBarMask (on the bar's container, or on the bar itself) shapes
+-- the fill. The trail and ticks are clipped to the same mask, so they don't
+-- show above or below the bar. Read only; nothing is hooked or changed.
+local staticInfo = setmetatable({}, { __mode = "k" }) -- [host] = info
+local function StaticFrameInfo(host)
+    local info = staticInfo[host]
+    if info then return info end
+    local mask
+    for _, holder in ipairs({ host, host:GetParent() }) do
+        local m = type(holder) == "table" and holder.HealthBarMask
+        if type(m) == "table" and m.GetObjectType and not m:IsForbidden()
+            and Plain(m:GetObjectType()) == "MaskTexture" then
+            mask = m
+            break
+        end
+    end
+    if not mask then return nil end
+    info = { layout = "Blizzard unit frame", clipMask = mask, matchFill = true }
+    staticInfo[host] = info
+    return info
+end
+
 -- { frame, group, barName } for each fixed Blizzard unit frame that exists.
 local function StaticFrames()
     local list = {}
@@ -809,8 +916,10 @@ end
 local attachAfterCombat = false
 
 -- Attach, keep, re-snap (force) or detach one unit frame's trail.
-local function UpdateUnitFrame(frame, host, unit, group, force)
-    if not (host and unit and db.frames[group] and UnitExists(unit)) then
+-- info: only ever { layout, drawOnHost or clipMask } here, so no hooks go on
+-- Blizzard's bars.
+local function UpdateUnitFrame(frame, host, unit, group, force, info)
+    if not (host and unit and GroupWanted(group) and UnitExists(unit)) then
         DetachFrom(frame)
         return
     end
@@ -820,22 +929,29 @@ local function UpdateUnitFrame(frame, host, unit, group, force)
         attachAfterCombat = true
         return
     end
-    AttachTo(frame, host, nil, unit, group)
+    AttachTo(frame, host, info, unit, group)
 end
+
+-- Compact (raid-style) frames: the bar shares the unit frame's level, and so
+-- does the raid group's border panel behind the members. A trail one level
+-- below the bar is covered by that panel and by the frame's own background,
+-- so the trail is drawn on the bar instead (see ShowTrailFill).
+local COMPACT_INFO = { layout = "Blizzard compact", drawOnHost = true }
 
 local function CheckStaticFrame(entry, force)
     local frame = entry.frame
     if frame:IsForbidden() then return end
     local unit = FrameUnit(frame, "unit")
     local resnap = unit and (force[unit] or (force.roster and entry.group == "party"))
-    UpdateUnitFrame(frame, FindFrameBar(frame, entry.barName), unit, entry.group, resnap)
+    local host = FindFrameBar(frame, entry.barName)
+    UpdateUnitFrame(frame, host, unit, entry.group, resnap, host and StaticFrameInfo(host))
 end
 
 local function CheckCompactFrame(frame, group, force)
     if frame:IsForbidden() then return end
     local unit = FrameUnit(frame, "displayedUnit", "unit")
     local host = IsStatusBar(frame.healthBar) and frame.healthBar or nil
-    UpdateUnitFrame(frame, host, unit, group, force.roster or (unit and force[unit]))
+    UpdateUnitFrame(frame, host, unit, group, force.roster or (unit and force[unit]), COMPACT_INFO)
 end
 
 -- Check every unit frame. force: { [unit] = true, roster = true } re-snaps
@@ -906,8 +1022,8 @@ end
 -- Re-apply colours and ticks to every active nameplate after a setting changes.
 function ns.Refresh()
     for _, t in pairs(trails) do
-        t.bar:SetStatusBarColor(unpack(db.trailColor))
-        t.bar.bg:SetColorTexture(unpack(db.bgColor))
+        if t.host then ApplyTrailLook(t) end
+        if t.group then ShowTrailFill(t) end
         if t.unit then DrawTicks(t, t.unit) end
     end
     if ns.RefreshOptions then ns.RefreshOptions() end
@@ -915,26 +1031,33 @@ end
 
 -- Attach to every nameplate on screen, or detach from all of them.
 local function RescanNameplates()
+    local wanted = GroupWanted("nameplates")
     for owner, t in pairs(trails) do
-        if t.group == "nameplates" and not db.frames.nameplates then DetachFrom(owner) end
+        if t.group == "nameplates" and not wanted then DetachFrom(owner) end
     end
-    if not db.frames.nameplates then return end
+    if not wanted then return end
     for i = 1, 40 do
         local unit = "nameplate" .. i
         if UnitExists(unit) then Attach(unit) end
     end
 end
 
--- Turn trails on or off for a frame group (a key of ns.FRAME_GROUPS).
-function ns.SetFrameGroup(group, on)
-    db.frames[group] = on and true or false
+-- Attach or detach a group's frames after its settings change, then redraw.
+local function ApplyGroup(group)
     if group == "nameplates" then RescanNameplates() else ScanUnitFrames() end
-    if ns.RefreshOptions then ns.RefreshOptions() end
+    ns.Refresh()
 end
 
-function ns.SetUnitFrameTicks(on)
-    db.unitFrameTicks = on and true or false
-    ns.Refresh()
+-- Turn the trail on or off for a frame group (a key of ns.FRAME_GROUPS).
+function ns.SetFrameGroup(group, on)
+    db.frames[group] = on and true or false
+    ApplyGroup(group)
+end
+
+-- Turn health ticks on or off for a frame group.
+function ns.SetGroupTicks(group, on)
+    db.ticks[group] = on and true or false
+    ApplyGroup(group)
 end
 
 -- Refresh shortly after the last call (for sliders being dragged).
@@ -947,9 +1070,9 @@ function ns.QueueRefresh()
     end)
 end
 
+-- Nameplate ticks (the /healthtrail ticks command and the minimap button).
 function ns.SetShowTicks(on)
-    db.showTicks = on and true or false
-    ns.Refresh()
+    ns.SetGroupTicks("nameplates", on)
 end
 
 -- Reset everything except the minimap button's position and visibility.
@@ -1043,6 +1166,16 @@ f:SetScript("OnEvent", function(_, event, arg1)
                 end
             end
         end
+        if (db.version or 0) < 3 and type(db.ticks) ~= "table" then
+            -- Version 2 had one tick switch for nameplates (showTicks) and
+            -- one for every unit frame group (unitFrameTicks).
+            local plates, unitFrames = db.showTicks ~= false, db.unitFrameTicks ~= false
+            db.ticks = {}
+            for _, g in ipairs(ns.FRAME_GROUPS) do
+                if g.key == "nameplates" then db.ticks[g.key] = plates else db.ticks[g.key] = unitFrames end
+            end
+        end
+        db.showTicks, db.unitFrameTicks = nil, nil
         db.version = DB_VERSION
         ApplyDefaults(db, DEFAULTS)
         ns.db = db
@@ -1116,15 +1249,39 @@ SlashCmdList.HEALTHTRAIL = function(msg)
                 print(("  %s: %s on %s, bar %s, ticks %s"):format(t.group, t.unit, name(owner), name(t.host),
                     tier and (tier.kind .. " " .. tier.lines .. " lines")
                         or (deferredTicks[t] and "after combat") or "off"))
+                -- Draw order: what could hide the trail.
+                local function plain(v) local p = Plain(v); return p == nil and "?" or tostring(p) end
+                local onHost = ""
+                if t.info and t.info.drawOnHost and t.hostTex then
+                    local layer, sub = t.hostTex:GetDrawLayer()
+                    onHost = (", drawn on bar: visible %s, layer %s %s"):format(plain(t.hostTex:IsVisible()),
+                        plain(layer), plain(sub))
+                end
+                print(("    levels: frame %s, bar %s, trail %s; strata: bar %s, trail %s; trail visible %s, fill alpha %s%s")
+                    :format(plain(owner:GetFrameLevel()), plain(t.host:GetFrameLevel()), plain(t.bar:GetFrameLevel()),
+                        plain(t.host:GetFrameStrata()), plain(t.bar:GetFrameStrata()), plain(t.bar:IsVisible()),
+                        plain(t.bar:GetStatusBarTexture():GetAlpha()), onHost))
             end
         end
         if count == 0 then print("  none attached") end
-        local enabled = {}
-        for _, g in ipairs(ns.FRAME_GROUPS) do
-            if db.frames[g.key] then enabled[#enabled + 1] = g.key end
+        -- Raid-style frames seen through Blizzard's hooks but without a trail.
+        for frame, group in pairs(compactFrames) do
+            local t = trails[frame]
+            if not (t and t.unit) then
+                local ok, unit = pcall(FrameUnit, frame, "displayedUnit", "unit")
+                local shown = Plain(frame:IsShown())
+                print(("  %s: %s seen, not attached (unit %s, shown %s)"):format(group, name(frame),
+                    ok and tostring(unit) or "?", tostring(shown)))
+            end
         end
-        print("  groups on: " .. (#enabled > 0 and table.concat(enabled, ", ") or "none") ..
-            "; unit frame ticks " .. (db.unitFrameTicks and "on" or "off"))
+        local groups = {}
+        for _, g in ipairs(ns.FRAME_GROUPS) do
+            local on = {}
+            if db.frames[g.key] then on[#on + 1] = "trail" end
+            if db.ticks[g.key] then on[#on + 1] = "ticks" end
+            groups[#groups + 1] = g.key .. " " .. (#on > 0 and table.concat(on, "+") or "off")
+        end
+        print("  settings: " .. table.concat(groups, ", "))
         return
     end
 
@@ -1152,7 +1309,7 @@ SlashCmdList.HEALTHTRAIL = function(msg)
                 " level:", show(UnitLevel(unit)))
         end
         local tier = t.tickTier
-        print("  showTicks:", show(db.showTicks), " type:", tier and tier.kind or "nil",
+        print("  ticks:", show(db.ticks.nameplates), " trail:", show(db.frames.nameplates), " type:", tier and tier.kind or "nil",
             " spacing:", tier and (tier.minor .. "/" .. tier.major) or "nil",
             " lines:", tier and tier.lines or 0)
         if ticks then
@@ -1179,18 +1336,19 @@ SlashCmdList.HEALTHTRAIL = function(msg)
 
     local tickArg = msg:match("^ticks?%s*(%a*)$")
     if tickArg then
+        local on
         if tickArg == "on" then
-            db.showTicks = true
+            on = true
         elseif tickArg == "off" then
-            db.showTicks = false
+            on = false
         elseif tickArg == "" then
-            db.showTicks = not db.showTicks
+            on = not db.ticks.nameplates
         else
             print("Health Trail: usage /healthtrail ticks [on|off]")
             return
         end
-        print("Health Trail: health ticks " .. (db.showTicks and "on" or "off"))
-        ns.SetShowTicks(db.showTicks)
+        print("Health Trail: nameplate health ticks " .. (on and "on" or "off"))
+        ns.SetShowTicks(on)
         return
     end
 
@@ -1213,7 +1371,8 @@ SlashCmdList.HEALTHTRAIL = function(msg)
         if ns.RefreshOptions then ns.RefreshOptions() end
         print(("Health Trail: linger set to %.2f s"):format(n))
     else
-        print(("Health Trail: linger is %.2f s, ticks are %s."):format(db.linger, db.showTicks and "on" or "off"))
+        print(("Health Trail: linger is %.2f s, nameplate ticks are %s."):format(db.linger,
+            db.ticks.nameplates and "on" or "off"))
         print("  /healthtrail - open options")
         print("  /healthtrail <0-5> - set linger seconds")
         print("  /healthtrail ticks [on|off] - health tick lines on nameplates")

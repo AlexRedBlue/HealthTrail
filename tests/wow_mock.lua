@@ -59,7 +59,11 @@ function Region:SetAlpha(a) self._alpha = a end
 function Region:GetAlpha() return self._alpha end
 
 -- Texture
-function Texture:SetTexture(path) self._texture = path end
+-- A texture shows either a file or an atlas; setting one clears the other.
+function Texture:SetTexture(path) self._texture, self._atlas = path, nil end
+function Texture:SetAtlas(atlas) self._atlas, self._texture = atlas, nil end
+function Texture:GetAtlas() return self._atlas end
+function Texture:SetDesaturated(on) self._desaturated = on and true or false end
 function Texture:SetColorTexture(r, g, b, a) self._color = { r, g, b, a } end
 function Texture:SetVertexColor(r, g, b, a) self._vertexColor = { r, g, b, a } end
 function Texture:SetDrawLayer(layer, sub) self._layer, self._sublevel = layer, sub end

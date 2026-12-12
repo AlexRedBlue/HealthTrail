@@ -6,12 +6,32 @@ return function(test)
 
     -- Settings ---------------------------------------------------------------
 
-    test("new characters get every frame group and unit frame ticks on", function(t)
+    test("new characters get the trail and ticks on for every frame group", function(t)
         local ns = t.loadAddon()
         for _, g in ipairs(ns.FRAME_GROUPS) do
             t.eq(ns.db.frames[g.key], true, "frames." .. g.key)
+            t.eq(ns.db.ticks[g.key], true, "ticks." .. g.key)
         end
-        t.eq(ns.db.unitFrameTicks, true, "unitFrameTicks")
+    end)
+
+    test("version 2 tick settings become per-group ticks", function(t)
+        HealthTrailCharDB = { version = 2, showTicks = false, unitFrameTicks = true }
+        local ns = t.loadAddon()
+        t.eq(ns.db.ticks.nameplates, false, "nameplates from showTicks")
+        t.eq(ns.db.ticks.player, true, "player from unitFrameTicks")
+        t.eq(ns.db.ticks.raid, true, "raid from unitFrameTicks")
+        t.eq(ns.db.showTicks, nil, "showTicks removed")
+        t.eq(ns.db.unitFrameTicks, nil, "unitFrameTicks removed")
+        t.eq(ns.db.version, 3, "version")
+    end)
+
+    test("version 2 with unit frame ticks off turns them off for every unit frame group", function(t)
+        HealthTrailCharDB = { version = 2, unitFrameTicks = false }
+        local ns = t.loadAddon()
+        t.eq(ns.db.ticks.nameplates, true, "nameplates default on")
+        for _, g in ipairs(ns.FRAME_GROUPS) do
+            if g.key ~= "nameplates" then t.eq(ns.db.ticks[g.key], false, "ticks." .. g.key) end
+        end
     end)
 
     test("saved settings without frame groups are filled in", function(t)
@@ -57,17 +77,58 @@ return function(test)
         t.eq(t.trailFor(plate.UnitFrame.healthBar), nil, "trail")
     end)
 
-    test("nameplate ticks follow showTicks, not the unit frame setting", function(t)
+    test("nameplate ticks follow their own group, not the unit frame groups", function(t)
         local ns = t.loadAddon()
         t.setUnit("nameplate1", 5000, 5000)
         local plate = t.nameplate("nameplate1")
         t.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
         local host = plate.UnitFrame.healthBar
         t.ok(t.visibleTicks(host) > 0, "ticks shown")
-        ns.SetUnitFrameTicks(false)
+        for _, g in ipairs(ns.FRAME_GROUPS) do
+            if g.key ~= "nameplates" then ns.SetGroupTicks(g.key, false) end
+        end
         t.ok(t.visibleTicks(host) > 0, "still shown with unit frame ticks off")
         ns.SetShowTicks(false)
-        t.eq(t.visibleTicks(host), 0, "hidden with showTicks off")
+        t.eq(t.visibleTicks(host), 0, "hidden with nameplate ticks off")
+        t.eq(ns.db.ticks.nameplates, false, "SetShowTicks sets ticks.nameplates")
+    end)
+
+    test("/healthtrail ticks toggles nameplate ticks", function(t)
+        local ns = t.loadAddon()
+        SlashCmdList.HEALTHTRAIL("ticks")
+        t.eq(ns.db.ticks.nameplates, false, "toggled off")
+        SlashCmdList.HEALTHTRAIL("ticks on")
+        t.eq(ns.db.ticks.nameplates, true, "on")
+        t.eq(ns.db.ticks.player, true, "unit frame groups untouched")
+    end)
+
+    test("nameplate ticks with the trail off: ticks drawn, trail fill invisible", function(t)
+        local ns = t.loadAddon()
+        ns.SetFrameGroup("nameplates", false)
+        t.setUnit("nameplate1", 5000, 5000)
+        local plate = t.nameplate("nameplate1")
+        t.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
+        local host = plate.UnitFrame.healthBar
+        local trail = t.trailFor(host)
+        t.ok(trail, "attached for the ticks")
+        t.eq(trail:GetStatusBarTexture():GetAlpha(), 0, "trail fill hidden")
+        t.ok(t.visibleTicks(host) > 0, "ticks shown")
+        ns.SetFrameGroup("nameplates", true)
+        t.eq(trail:GetStatusBarTexture():GetAlpha(), 1, "trail fill back")
+    end)
+
+    test("nameplates with trail and ticks both off get nothing", function(t)
+        local ns = t.loadAddon()
+        t.setUnit("nameplate1", 5000, 5000)
+        local plate = t.nameplate("nameplate1")
+        t.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
+        local host = plate.UnitFrame.healthBar
+        local trail = t.trailFor(host)
+        ns.SetFrameGroup("nameplates", false)
+        t.eq(trail:IsShown(), true, "still attached for the ticks")
+        ns.SetShowTicks(false)
+        t.eq(trail:IsShown(), false, "detached")
+        t.eq(t.visibleTicks(host), 0, "no ticks")
     end)
 
     -- Unit frames ------------------------------------------------------------
@@ -87,14 +148,80 @@ return function(test)
         t.eq(trail:GetValue(), 1500, "drained")
     end)
 
-    test("player frame gets ticks; unit frame ticks setting turns them off", function(t)
+    test("player frame ticks turn off without affecting the target frame", function(t)
         local ns = t.loadAddon()
+        t.setUnit("player", 5000, 5000, { isPlayer = true })
+        t.setUnit("target", 5000, 5000)
+        local pf = t.unitFrame("PlayerFrame", "player")
+        local tf = t.unitFrame("TargetFrame", "target")
+        t.fire("PLAYER_ENTERING_WORLD")
+        t.ok(t.visibleTicks(pf.healthbar) > 0, "player ticks shown")
+        ns.SetGroupTicks("player", false)
+        t.eq(t.visibleTicks(pf.healthbar), 0, "player ticks hidden")
+        t.ok(t.visibleTicks(tf.healthbar) > 0, "target ticks still shown")
+        t.eq(t.trailFor(pf.healthbar):GetStatusBarTexture():GetAlpha(), 1, "player trail still shown")
+    end)
+
+    test("unit frame group with the trail off keeps its ticks", function(t)
+        local ns = t.loadAddon()
+        t.setUnit("target", 5000, 5000)
+        local tf = t.unitFrame("TargetFrame", "target")
+        t.fire("PLAYER_TARGET_CHANGED")
+        ns.SetFrameGroup("target", false)
+        local trail = t.trailFor(tf.healthbar)
+        t.ok(trail and trail:IsShown(), "still attached")
+        t.eq(trail:GetStatusBarTexture():GetAlpha(), 0, "trail fill hidden")
+        t.ok(t.visibleTicks(tf.healthbar) > 0, "ticks shown")
+        ns.SetGroupTicks("target", false)
+        t.eq(trail:IsShown(), false, "detached with both off")
+    end)
+
+    test("player frame trail and ticks are clipped to the bar's HealthBarMask", function(t)
+        t.loadAddon()
         t.setUnit("player", 5000, 5000, { isPlayer = true })
         local pf = t.unitFrame("PlayerFrame", "player")
         t.fire("PLAYER_ENTERING_WORLD")
-        t.ok(t.visibleTicks(pf.healthbar) > 0, "ticks shown")
-        ns.SetUnitFrameTicks(false)
-        t.eq(t.visibleTicks(pf.healthbar), 0, "ticks hidden")
+        local mask = pf.HealthBarsContainer.HealthBarMask
+        local trail = t.trailFor(pf.healthbar)
+        t.ok(trail:GetStatusBarTexture()._masks[mask], "trail fill masked")
+        t.ok(trail.bg._masks[mask], "trail background masked")
+        local masked, ticks = 0, 0
+        for _, r in ipairs(pf.healthbar._regions) do
+            if r._type == "Texture" and r._texture == "Interface\\Buttons\\WHITE8X8" and r._shown then
+                ticks = ticks + 1
+                if r._masks[mask] then masked = masked + 1 end
+            end
+        end
+        t.ok(ticks > 0, "ticks shown")
+        t.eq(masked, ticks, "every tick masked")
+    end)
+
+    test("player frame trail uses the bar's own shaped artwork, tinted", function(t)
+        local ns = t.loadAddon()
+        t.setUnit("player", 5000, 5000, { isPlayer = true })
+        local pf = t.unitFrame("PlayerFrame", "player")
+        local ATLAS = "UI-HUD-UnitFrame-Player-PortraitOn-Bar-Health"
+        pf.healthbar:GetStatusBarTexture():SetAtlas(ATLAS)
+        t.fire("PLAYER_ENTERING_WORLD")
+        local trail = t.trailFor(pf.healthbar)
+        local fill = trail:GetStatusBarTexture()
+        t.eq(fill._atlas, ATLAS, "trail fill atlas")
+        t.eq(fill._desaturated, true, "trail fill desaturated")
+        t.eq(trail.bg._atlas, ATLAS, "background atlas")
+        t.eq(trail.bg._desaturated, true, "background desaturated")
+        t.eq(trail._barColor[1], ns.db.trailColor[1], "tinted with the trail colour")
+        t.eq(trail.bg._vertexColor[4], ns.db.bgColor[4], "tinted with the background colour")
+    end)
+
+    test("nameplate trails stay plain rectangles", function(t)
+        t.loadAddon()
+        t.setUnit("nameplate1", 1000, 1000)
+        local plate = t.nameplate("nameplate1")
+        plate.UnitFrame.healthBar:GetStatusBarTexture():SetAtlas("SomeNameplateAtlas")
+        t.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
+        local trail = t.trailFor(plate.UnitFrame.healthBar)
+        t.eq(trail:GetStatusBarTexture()._atlas, nil, "no atlas")
+        t.eq(trail:GetStatusBarTexture()._texture, "Interface\\Buttons\\WHITE8X8", "plain texture")
     end)
 
     test("changing target mid-drain snaps the trail to the new target", function(t)
@@ -199,6 +326,69 @@ return function(test)
         t.eq(trail:GetValue(), 4000, "old drain cancelled")
     end)
 
+    -- The texture drawn on a compact frame's bar for its trail, if any.
+    local function hostTrail(t, host)
+        local trail = t.trailFor(host)
+        if not trail then return end
+        for _, r in ipairs(host._regions) do
+            if r._points[1] and r._points[1][2] == trail:GetStatusBarTexture() then return r, trail end
+        end
+    end
+
+    test("compact frames draw the trail on the bar, below its fill", function(t)
+        local ns = t.loadAddon()
+        t.setUnit("raid4", 3000, 3000, { isPlayer = true })
+        local rf = t.compactFrame("CompactRaidGroup1Member1")
+        rf.background:SetAlpha(0.8)
+        CompactUnitFrame_SetUnit(rf, "raid4")
+        t.advance(0)
+        local tex, trail = hostTrail(t, rf.healthBar)
+        t.ok(tex, "texture on the bar follows the trail bar's fill")
+        t.eq(tex:IsShown(), true, "shown")
+        local fillLayer, fillSub = rf.healthBar:GetStatusBarTexture():GetDrawLayer()
+        local layer, sub = tex:GetDrawLayer()
+        t.eq(layer, fillLayer, "fill's layer")
+        t.eq(sub, fillSub - 1, "just below the fill")
+        t.eq(trail:GetStatusBarTexture():GetAlpha(), 0, "trail bar itself invisible")
+        t.eq(trail.bg:GetAlpha(), 0, "trail bar background invisible")
+        t.eq(rf.background:GetAlpha(), 0.8, "frame background left alone")
+
+        t.units.raid4.health = 1000
+        t.fire("UNIT_HEALTH", "raid4")
+        t.advance(LINGER)
+        t.eq(trail:GetValue(), 1000, "trail bar drains (the texture follows its fill)")
+
+        ns.SetFrameGroup("raid", false)
+        t.eq(tex:IsShown(), false, "hidden with the trail off")
+        t.ok(t.visibleTicks(rf.healthBar) > 0, "ticks still shown")
+        ns.SetFrameGroup("raid", true)
+        t.eq(tex:IsShown(), true, "back on")
+    end)
+
+    test("compact frame trail texture hides when its unit leaves", function(t)
+        t.loadAddon()
+        t.setUnit("party1", 3000, 3000, { isPlayer = true })
+        local pf = t.compactFrame("CompactPartyFrameMember1")
+        CompactUnitFrame_SetUnit(pf, "party1")
+        t.advance(0)
+        local tex = hostTrail(t, pf.healthBar)
+        t.ok(tex and tex:IsShown(), "shown")
+        t.units.party1 = nil
+        CompactUnitFrame_SetUnit(pf, nil)
+        t.advance(0)
+        t.eq(tex:IsShown(), false, "hidden")
+    end)
+
+    test("non-compact frames still use the trail bar's own fill", function(t)
+        t.loadAddon()
+        t.setUnit("player", 2000, 2000, { isPlayer = true })
+        local pf = t.unitFrame("PlayerFrame", "player")
+        t.fire("PLAYER_ENTERING_WORLD")
+        local trail = t.trailFor(pf.healthbar)
+        t.eq(trail:GetStatusBarTexture():GetAlpha(), 1, "fill visible")
+        t.eq(hostTrail(t, pf.healthbar), nil, "nothing drawn on the bar")
+    end)
+
     -- Combat -----------------------------------------------------------------
 
     test("frames that appear in combat get a trail when combat ends", function(t)
@@ -218,10 +408,10 @@ return function(test)
         local ns = t.loadAddon()
         t.setUnit("player", 5000, 5000, { isPlayer = true })
         local pf = t.unitFrame("PlayerFrame", "player")
-        ns.SetUnitFrameTicks(false)
+        ns.SetGroupTicks("player", false)
         t.fire("PLAYER_ENTERING_WORLD")
         t.setCombat(true)
-        ns.SetUnitFrameTicks(true)
+        ns.SetGroupTicks("player", true)
         t.eq(t.visibleTicks(pf.healthbar), 0, "no ticks in combat")
         t.setCombat(false)
         t.fire("PLAYER_REGEN_ENABLED")
