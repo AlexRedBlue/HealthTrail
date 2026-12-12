@@ -42,6 +42,123 @@ return function(test)
         t.eq(ns.db.frames.player, true, "player filled in")
     end)
 
+    -- Setup window -----------------------------------------------------------
+
+    -- Load the addon with a stand-in for Options.lua's setup window, log in,
+    -- and return ns and the calls it got.
+    local function loginWithSetup(t, shown)
+        local ns = t.loadAddon()
+        local calls = {}
+        ns.ShowSetup = function(reason, askLevel)
+            calls[#calls + 1] = { reason = reason, askLevel = askLevel }
+            return shown ~= false
+        end
+        t.fire("PLAYER_ENTERING_WORLD")
+        t.advance(3)
+        return ns, calls
+    end
+
+    test("first start shows the setup window with the level question", function(t)
+        local ns, calls = loginWithSetup(t)
+        t.eq(#calls, 1, "shown once")
+        t.eq(calls[1].reason, "new", "reason")
+        t.eq(calls[1].askLevel, true, "level question")
+        t.eq(ns.db.setupPending, nil, "no longer pending")
+        t.eq(ns.db.autoLevelAsked, true, "level question asked")
+    end)
+
+    test("updating from version 2 shows the setup window once", function(t)
+        HealthTrailCharDB = { version = 2, autoLevelAsked = true }
+        local ns, calls = loginWithSetup(t)
+        t.eq(#calls, 1, "shown")
+        t.eq(calls[1].reason, "update", "reason")
+        t.eq(calls[1].askLevel, false, "level question already asked")
+
+        -- Next login with the saved settings: not shown again.
+        local saved = ns.db
+        t.reset()
+        HealthTrailCharDB = saved
+        local _, again = loginWithSetup(t)
+        t.eq(#again, 0, "not shown again")
+    end)
+
+    test("a new character copying old account-wide settings counts as an update", function(t)
+        HealthTrailDB = { version = 2, autoLevelAsked = true }
+        local _, calls = loginWithSetup(t)
+        t.eq(calls[1] and calls[1].reason, "update", "reason")
+    end)
+
+    test("new characters get level spacing, updated on level up, by default", function(t)
+        t.setUnit("player", 100, 100, { isPlayer = true, level = 1 })
+        local ns = t.loadAddon()
+        t.eq(ns.db.autoLevelSpacing, true, "on by default")
+        t.fire("PLAYER_ENTERING_WORLD")
+        t.eq(ns.db.tickSpacing.normal.preset, "custom", "applied at first login")
+        t.eq(ns.db.tickSpacing.normal.custom, ns.LevelSpacing(1).normal, "spacing for level 1")
+    end)
+
+    test("existing characters keep their level spacing choice and spacing", function(t)
+        t.setUnit("player", 100, 100, { isPlayer = true, level = 30 })
+        HealthTrailCharDB = { version = 3, autoLevelSpacing = false, autoLevelAsked = true,
+            tickSpacing = { normal = { preset = "custom", custom = 1234 } } }
+        local ns = t.loadAddon()
+        t.fire("PLAYER_ENTERING_WORLD")
+        t.eq(ns.db.autoLevelSpacing, false, "still off")
+        t.eq(ns.db.tickSpacing.normal.custom, 1234, "custom spacing kept")
+    end)
+
+    test("reset to defaults turns level spacing on and applies it", function(t)
+        t.setUnit("player", 100, 100, { isPlayer = true, level = 25 })
+        HealthTrailCharDB = { version = 3, autoLevelSpacing = false, autoLevelAsked = true }
+        local ns = t.loadAddon()
+        ns.ResetDefaults()
+        t.eq(ns.db.autoLevelSpacing, true, "on")
+        t.eq(ns.db.tickSpacing.normal.custom, ns.LevelSpacing(25).normal, "spacing for level 25")
+    end)
+
+    test("setup waits for a new character's intro cinematic to end", function(t)
+        local cinematic = true
+        _G.InCinematic = function() return cinematic end
+        local ns, calls = loginWithSetup(t)
+        t.eq(#calls, 0, "not shown during the cinematic")
+        t.eq(ns.db.setupPending, "new", "still pending")
+        t.advance(4)
+        t.eq(#calls, 0, "still waiting")
+        cinematic = false
+        t.advance(2)
+        _G.InCinematic = nil
+        t.eq(#calls, 1, "shown after the cinematic")
+        t.eq(ns.db.setupPending, nil, "no longer pending")
+    end)
+
+    test("an error in the setup window is reported and it stays pending", function(t)
+        local ns = t.loadAddon()
+        ns.ShowSetup = function() error("boom") end
+        t.fire("PLAYER_ENTERING_WORLD")
+        t.advance(3)
+        t.ok(table.concat(t.printed, "\n"):find("could not open the setup window", 1, true), "reported")
+        t.eq(ns.db.setupPending, "new", "still pending")
+    end)
+
+    test("/healthtrail setup opens the setup window", function(t)
+        local _, calls = loginWithSetup(t)
+        SlashCmdList.HEALTHTRAIL("setup")
+        t.eq(#calls, 2, "opened again")
+    end)
+
+    test("setup stays pending if the window couldn't be shown", function(t)
+        local ns = loginWithSetup(t, false)
+        t.eq(ns.db.setupPending, "new", "still pending")
+        t.eq(ns.db.autoLevelAsked, nil, "level question not marked asked")
+    end)
+
+    test("reset to defaults doesn't bring the setup window back", function(t)
+        local ns = loginWithSetup(t)
+        ns.ResetDefaults()
+        t.eq(ns.db.setupPending, nil, "not pending")
+        t.eq(ns.db.autoLevelAsked, true, "still asked")
+    end)
+
     -- Nameplates -------------------------------------------------------------
 
     test("nameplate trail holds, then drains to the new health", function(t)

@@ -339,12 +339,13 @@ end
 -- Window
 ---------------------------------------------------------------------------
 
-local function CreateWindow()
+-- A movable dialog window with a title bar and close button. Escape closes it.
+local function CreateBaseWindow(name, width, height, titleText)
     local f
     if HasTemplate("BasicFrameTemplateWithInset") then
-        f = CreateFrame("Frame", "HealthTrailOptionsFrame", UIParent, "BasicFrameTemplateWithInset")
+        f = CreateFrame("Frame", name, UIParent, "BasicFrameTemplateWithInset")
     else
-        f = CreateFrame("Frame", "HealthTrailOptionsFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+        f = CreateFrame("Frame", name, UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
         f:SetBackdrop({
             bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
             edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
@@ -355,7 +356,7 @@ local function CreateWindow()
         close:SetPoint("TOPRIGHT", -4, -4)
     end
 
-    f:SetSize(WIDTH, HEIGHT)
+    f:SetSize(width, height)
     f:SetPoint("CENTER")
     f:SetFrameStrata("DIALOG")
     f:SetClampedToScreen(true)
@@ -365,14 +366,59 @@ local function CreateWindow()
     f:SetScript("OnDragStart", f.StartMoving)
     f:SetScript("OnDragStop", f.StopMovingOrSizing)
     f:Hide()
-    tinsert(UISpecialFrames, "HealthTrailOptionsFrame") -- Escape closes it
+    tinsert(UISpecialFrames, name) -- Escape closes it
 
     local title = f.TitleText or f.title
     if not title then
         title = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
         title:SetPoint("TOP", 0, -6)
     end
-    title:SetText("Health Trail")
+    title:SetText(titleText)
+    return f
+end
+
+-- One row per frame group with Trail and Ticks checkboxes, below `anchor`
+-- (a header). Returns the last row's trail checkbox, to anchor below it.
+local FRAMES_ROW_HEIGHT = 24
+local function CreateFramesGrid(parent, anchor)
+    local TRAIL_X, TICKS_X = 130, 190
+    local last
+    for i, g in ipairs(ns.FRAME_GROUPS) do
+        local key = g.key
+        local y = -22 - (i - 1) * FRAMES_ROW_HEIGHT
+        local name = parent:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+        name:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, y - 7)
+        name:SetText(g.label)
+
+        local where = key == "nameplates" and "nameplates"
+            or (g.label:lower() .. " frames (Blizzard's default frames)")
+        local trail = CreateCheck(parent, "", "Show the lingering trail on " .. where .. ".",
+            function() return ns.db.frames[key] end,
+            function(v) ns.SetFrameGroup(key, v) end,
+            g.label .. ": trail")
+        trail:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", TRAIL_X, y)
+        local ticks = CreateCheck(parent, "",
+            "Show health ticks on " .. where .. ": thin half-height lines, and a thick full-height line " ..
+            "every few thin lines. Not drawn on bars that fill vertically or right to left.",
+            function() return ns.db.ticks[key] end,
+            function(v) ns.SetGroupTicks(key, v) end,
+            g.label .. ": health ticks")
+        ticks:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", TICKS_X, y)
+
+        if i == 1 then -- column headings, centred over the checkboxes
+            for _, col in ipairs({ { trail, "Trail" }, { ticks, "Ticks" } }) do
+                local heading = parent:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+                heading:SetPoint("BOTTOM", col[1], "TOP", 0, 0)
+                heading:SetText(col[2])
+            end
+        end
+        last = trail
+    end
+    return last
+end
+
+local function CreateWindow()
+    local f = CreateBaseWindow("HealthTrailOptionsFrame", WIDTH, HEIGHT, "Health Trail")
 
     -- Invisible anchors at the top-left of each column's content area.
     local left = CreateFrame("Frame", nil, f)
@@ -442,37 +488,7 @@ local function CreateWindow()
 
     -- Left column: Frames (one row per group, with trail and ticks checkboxes)
     local framesHeader = Header(f, "Frames", autoLevel, -20, 4)
-    local ROW_HEIGHT, TRAIL_X, TICKS_X = 24, 130, 190
-    for i, g in ipairs(ns.FRAME_GROUPS) do
-        local key = g.key
-        local y = -22 - (i - 1) * ROW_HEIGHT
-        local name = f:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-        name:SetPoint("TOPLEFT", framesHeader, "BOTTOMLEFT", 0, y - 7)
-        name:SetText(g.label)
-
-        local where = key == "nameplates" and "nameplates"
-            or (g.label:lower() .. " frames (Blizzard's default frames)")
-        local trail = CreateCheck(f, "", "Show the lingering trail on " .. where .. ".",
-            function() return ns.db.frames[key] end,
-            function(v) ns.SetFrameGroup(key, v) end,
-            g.label .. ": trail")
-        trail:SetPoint("TOPLEFT", framesHeader, "BOTTOMLEFT", TRAIL_X, y)
-        local ticks = CreateCheck(f, "",
-            "Show health ticks on " .. where .. ": thin half-height lines, and a thick full-height line " ..
-            "every few thin lines. Not drawn on bars that fill vertically or right to left.",
-            function() return ns.db.ticks[key] end,
-            function(v) ns.SetGroupTicks(key, v) end,
-            g.label .. ": health ticks")
-        ticks:SetPoint("TOPLEFT", framesHeader, "BOTTOMLEFT", TICKS_X, y)
-
-        if i == 1 then -- column headings, centred over the checkboxes
-            for _, col in ipairs({ { trail, "Trail" }, { ticks, "Ticks" } }) do
-                local heading = f:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-                heading:SetPoint("BOTTOM", col[1], "TOP", 0, 0)
-                heading:SetText(col[2])
-            end
-        end
-    end
+    CreateFramesGrid(f, framesHeader)
 
     -- Right column: Health ticks (turned on per group under Frames)
     local tickHeader = Header(f, "Health ticks", right, 0)
@@ -583,9 +599,79 @@ end
 -- API
 ---------------------------------------------------------------------------
 
+local setupWindow -- first start / after an update (see ns.ShowSetup)
+
 function ns.RefreshOptions()
-    if not window or not window:IsShown() then return end
+    local open = (window and window:IsShown()) or (setupWindow and setupWindow:IsShown())
+    if not open then return end
     for _, c in ipairs(controls) do c:Refresh() end
+end
+
+local SETUP_WIDTH, SETUP_TEXT_WIDTH = 380, 330
+local SETUP_TEXT = {
+    new = "Welcome! Choose where Health Trail shows the lingering trail and the health ticks.",
+    update = "Health Trail has been updated: the trail and the health ticks can now be turned on " ..
+        "or off separately for each kind of frame. Your previous choices are filled in below.",
+}
+
+-- reason: "new" or "update". askLevel: also offer level-based tick spacing.
+local function CreateSetupWindow(reason, askLevel)
+    local height = 400 + (askLevel and 50 or 0)
+    local f = CreateBaseWindow("HealthTrailSetupFrame", SETUP_WIDTH, height, "Health Trail")
+
+    local intro = f:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    intro:SetPoint("TOPLEFT", 24, -40)
+    intro:SetWidth(SETUP_TEXT_WIDTH)
+    intro:SetJustifyH("LEFT")
+    intro:SetText(SETUP_TEXT[reason] or SETUP_TEXT.new)
+
+    local framesHeader = f:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    framesHeader:SetPoint("TOPLEFT", intro, "BOTTOMLEFT", 0, -16)
+    framesHeader:SetText("Frames")
+    local below = CreateFramesGrid(f, framesHeader)
+
+    if askLevel then
+        local autoLevel = CreateCheck(f, "Set tick spacing for my level, and update it on level up",
+            "Sets the thick-line spacing for every mob type to suit your level now, and again each " ..
+            "time you gain a level. You can change this later under 'Spacing by level' in the options.",
+            function() return ns.db.autoLevelSpacing end,
+            function(v)
+                ns.db.autoLevelSpacing = v
+                if v then ns.ApplyLevelSpacing() end
+            end)
+        autoLevel:SetPoint("TOPLEFT", below, "BOTTOMLEFT", -130, -14)
+        below = autoLevel
+    end
+
+    local note = f:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    note:SetPoint("TOPLEFT", below, "BOTTOMLEFT", askLevel and 0 or -130, -12)
+    note:SetWidth(SETUP_TEXT_WIDTH)
+    note:SetJustifyH("LEFT")
+    note:SetText("Colours, spacing and more are in the options: /healthtrail or the minimap button.")
+
+    local done = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+    done:SetSize(110, 24)
+    done:SetPoint("BOTTOMRIGHT", -20, 16)
+    done:SetText(DONE or "Done")
+    done:SetScript("OnClick", function() f:Hide() end)
+
+    local more = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+    more:SetSize(130, 24)
+    more:SetPoint("RIGHT", done, "LEFT", -8, 0)
+    more:SetText("All options")
+    more:SetScript("OnClick", function()
+        f:Hide()
+        ns.ToggleOptions(true)
+    end)
+    return f
+end
+
+-- Show the setup window. Returns true if it's on screen.
+function ns.ShowSetup(reason, askLevel)
+    if not setupWindow then setupWindow = CreateSetupWindow(reason, askLevel) end
+    setupWindow:Show()
+    ns.RefreshOptions()
+    return setupWindow:IsVisible() and true or false
 end
 
 -- show: true = open, false = close, nil = toggle

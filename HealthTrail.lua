@@ -16,7 +16,7 @@ local DEFAULTS = {
     minimap = { hide = false, angle = 225 }, -- angle in degrees around the minimap
     maxTickLines = 100,                    -- thin lines made per bar (coverage vs. frames)
     majorEvery = 4,                        -- a thick line every N thin lines: 10, 4 or 2
-    autoLevelSpacing = false,              -- re-apply the level spacing table on level up
+    autoLevelSpacing = true,               -- re-apply the level spacing table on level up
     -- Per frame group (see ns.FRAME_GROUPS): which get a trail, and which get
     -- health ticks (vertical divider lines). Each can be on without the other.
     frames = { nameplates = true, player = true, target = true, party = true, raid = true, boss = true },
@@ -1082,41 +1082,42 @@ function ns.ResetDefaults()
     end
     RescanNameplates()
     ScanUnitFrames()
-    ns.Refresh()
+    -- Level spacing is on by default: start from the spacing for this level.
+    if not (db.autoLevelSpacing and ns.ApplyLevelSpacing()) then ns.Refresh() end
 end
 
 ---------------------------------------------------------------------------
--- First-load question: update tick spacing automatically on level up?
--- Asked once per character. db.autoLevelAsked isn't in DEFAULTS, so
--- "Reset to defaults" doesn't ask again.
+-- Setup window (Options.lua): the per-group trail and tick toggles, and the
+-- level spacing question if it hasn't been asked. Shown once on a
+-- character's first start (db.setupPending = "new") and once after an update
+-- that added settings ("update"). db.setupPending and db.autoLevelAsked
+-- aren't in DEFAULTS, so "Reset to defaults" doesn't show it again.
 ---------------------------------------------------------------------------
 
-local function AskAutoLevel()
-    if db.autoLevelAsked or not StaticPopupDialogs or not StaticPopup_Show then return end
-    StaticPopupDialogs.HEALTHTRAIL_AUTO_LEVEL = {
-        text = "Health Trail\n\nSet health tick spacing to suit your level now, and update it " ..
-            "automatically every time you level up?\n\nYou can change this later in the options " ..
-            "(Spacing by level).",
-        button1 = YES or "Yes",
-        button2 = NO or "No",
-        OnShow = function() db.autoLevelAsked = true end,
-        OnAccept = function()
-            db.autoLevelSpacing = true
-            local level = ns.ApplyLevelSpacing()
-            if level then
-                print(("Health Trail: tick spacing set for level %d; it will update when you level up."):format(level))
-            end
-        end,
-        OnCancel = function()
-            db.autoLevelSpacing = false
-            if ns.RefreshOptions then ns.RefreshOptions() end
-        end,
-        timeout = 0,
-        whileDead = true,
-        hideOnEscape = true,
-        preferredIndex = 3,
-    }
-    StaticPopup_Show("HEALTHTRAIL_AUTO_LEVEL")
+-- The UI is hidden during cinematics (a new character's intro, for one), and
+-- Escape skips them, which would also close the window unseen.
+local function UIHidden()
+    if InCinematic and InCinematic() then return true end
+    if IsInCinematicScene and IsInCinematicScene() then return true end
+    return UIParent ~= nil and not UIParent:IsVisible()
+end
+
+local function MaybeShowSetup()
+    local reason, askLevel = db.setupPending, not db.autoLevelAsked
+    if not (reason or askLevel) or not ns.ShowSetup then return end
+    if UIHidden() then
+        C_Timer.After(2, MaybeShowSetup) -- try again once the UI is back
+        return
+    end
+    local ok, shown = pcall(ns.ShowSetup, reason or "new", askLevel)
+    if not ok then
+        print("Health Trail: could not open the setup window: " .. tostring(shown))
+        return
+    end
+    if shown then
+        db.setupPending = nil   -- only once it was actually seen
+        db.autoLevelAsked = true
+    end
 end
 
 ---------------------------------------------------------------------------
@@ -1141,6 +1142,7 @@ local UNIT_FRAME_EVENTS = {
 }
 for _, event in ipairs(UNIT_FRAME_EVENTS) do pcall(f.RegisterEvent, f, event) end
 local askedThisSession = false
+local applyLevelAtLogin = false -- first start: level spacing is on by default
 
 f:SetScript("OnEvent", function(_, event, arg1)
     if event == "ADDON_LOADED" then
@@ -1148,10 +1150,19 @@ f:SetScript("OnEvent", function(_, event, arg1)
         -- Settings are per character (HealthTrailCharDB). HealthTrailDB holds
         -- the settings from before that change, account wide: a character
         -- with no settings of its own starts from a copy of them.
+        local firstStart = type(HealthTrailCharDB) ~= "table" and type(HealthTrailDB) ~= "table"
         if type(HealthTrailCharDB) ~= "table" then
             HealthTrailCharDB = type(HealthTrailDB) == "table" and Copy(HealthTrailDB) or {}
         end
         db = HealthTrailCharDB
+        -- Setup window: on first start, and after updating from before the
+        -- per-group trail and tick toggles (settings version 3).
+        if firstStart then
+            db.setupPending = "new"
+            applyLevelAtLogin = true -- the player's level isn't known yet
+        elseif (db.version or 0) < 3 and not db.setupPending then
+            db.setupPending = "update"
+        end
         if not db.version then
             -- Pre-options builds saved black tick colours; start from the new grey.
             db.tickColor, db.majorTickColor = nil, nil
@@ -1197,10 +1208,14 @@ f:SetScript("OnEvent", function(_, event, arg1)
     elseif event == "PLAYER_ENTERING_WORLD" then
         -- Every loading screen: frames and their units may have changed.
         QueueScan("roster")
+        if applyLevelAtLogin then
+            applyLevelAtLogin = false
+            if db.autoLevelSpacing then ns.ApplyLevelSpacing() end
+        end
         if not askedThisSession then
             -- Once per session, a moment after the loading screen.
             askedThisSession = true
-            C_Timer.After(3, AskAutoLevel)
+            C_Timer.After(3, MaybeShowSetup)
         end
     elseif event == "PLAYER_REGEN_ENABLED" then
         OnCombatEnded()
@@ -1352,6 +1367,13 @@ SlashCmdList.HEALTHTRAIL = function(msg)
         return
     end
 
+    if msg == "setup" then
+        if not ns.ShowSetup then return end
+        local ok, err = pcall(ns.ShowSetup, db.setupPending or "new", not db.autoLevelAsked)
+        if not ok then print("Health Trail: could not open the setup window: " .. tostring(err)) end
+        return
+    end
+
     if msg == "" or msg == "options" or msg == "config" then
         if ns.ToggleOptions then ns.ToggleOptions() end
         return
@@ -1379,5 +1401,6 @@ SlashCmdList.HEALTHTRAIL = function(msg)
         print("  /healthtrail minimap - show/hide the minimap button")
         print("  /healthtrail debug - diagnose the target's nameplate")
         print("  /healthtrail debug frames - list unit frames with a trail")
+        print("  /healthtrail setup - open the setup window (trail and ticks per frame)")
     end
 end
