@@ -65,7 +65,7 @@ local function ShowTooltip(self)
     GameTooltip:SetOwner(self, "ANCHOR_LEFT")
     GameTooltip:SetText("Health Trail", 1, 1, 1)
     GameTooltip:AddLine("Left-click: open options", nil, nil, nil, true)
-    GameTooltip:AddLine(("Right-click: turn health ticks %s"):format(ns.db.showTicks and "off" or "on"), nil, nil, nil, true)
+    GameTooltip:AddLine(("Right-click: turn nameplate health ticks %s"):format(ns.db.showTicks and "off" or "on"), nil, nil, nil, true)
     GameTooltip:AddLine("Drag: move this button", nil, nil, nil, true)
     GameTooltip:Show()
 end

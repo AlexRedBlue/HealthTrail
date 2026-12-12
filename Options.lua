@@ -6,7 +6,7 @@
 local _, ns = ...
 
 local WHITE = "Interface\\Buttons\\WHITE8X8"
-local WIDTH, HEIGHT = 720, 470
+local WIDTH, HEIGHT = 720, 600
 local COLUMN_WIDTH = 290
 
 local window
@@ -448,27 +448,56 @@ local function CreateWindow()
         end)
     autoLevel:SetPoint("TOPLEFT", levelButton, "BOTTOMLEFT", -4, -6)
 
+    -- Left column: Frames (two columns of checkboxes)
+    local framesHeader = Header(f, "Frames", autoLevel, -20, 4)
+    local half = math.ceil(#ns.FRAME_GROUPS / 2)
+    local firstInColumn, above
+    for i, g in ipairs(ns.FRAME_GROUPS) do
+        local key = g.key
+        local cb = CreateCheck(f, g.label,
+            "Show the trail on " .. g.label:lower() ..
+            (key == "nameplates" and "." or " frames (Blizzard's default frames)."),
+            function() return ns.db.frames[key] end,
+            function(v) ns.SetFrameGroup(key, v) end)
+        if i == 1 then
+            cb:SetPoint("TOPLEFT", framesHeader, "BOTTOMLEFT", 0, -6)
+            firstInColumn = cb
+        elseif i == half + 1 then
+            cb:SetPoint("TOPLEFT", firstInColumn, "TOPLEFT", 145, 0)
+        else
+            cb:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, 0)
+        end
+        above = cb
+    end
+
     -- Right column: Health ticks
     local tickHeader = Header(f, "Health ticks", right, 0)
 
-    local showTicks = CreateCheck(f, "Show health ticks",
+    local showTicks = CreateCheck(f, "Show on nameplates",
         "Vertical lines on the filled part of the health bar: thin half-height lines, and a thick full-height line every few thin lines (see 'Thick line every').",
         function() return ns.db.showTicks end,
         function(v) ns.SetShowTicks(v) end)
     showTicks:SetPoint("TOPLEFT", tickHeader, "BOTTOMLEFT", 0, -6)
 
+    local unitFrameTicks = CreateCheck(f, "Show on unit frames",
+        "Health ticks on the player, target, focus, party, raid and boss frames. Not drawn on bars that " ..
+        "fill vertically or right to left.",
+        function() return ns.db.unitFrameTicks end,
+        function(v) ns.SetUnitFrameTicks(v) end)
+    unitFrameTicks:SetPoint("TOPLEFT", showTicks, "BOTTOMLEFT", 0, 0)
+
     local tickColor = CreateColor(f, "Thin line colour",
         "Colour of the half-height lines.", "tickColor")
-    tickColor:SetPoint("TOPLEFT", showTicks, "BOTTOMLEFT", 4, -6)
+    tickColor:SetPoint("TOPLEFT", unitFrameTicks, "BOTTOMLEFT", 4, -6)
 
     local majorTickColor = CreateColor(f, "Thick line colour",
         "Colour of the full-height lines.", "majorTickColor")
     majorTickColor:SetPoint("TOPLEFT", tickColor, "BOTTOMLEFT", 0, -8)
 
     local maxLines = CreateSlider(f, "Max lines per bar",
-        "How many thin lines each nameplate gets. Lines stop after this many intervals, so high-health " ..
+        "How many thin lines each health bar gets. Lines stop after this many intervals, so high-health " ..
         "targets with small spacing may have no lines on the right of the bar. Higher values use more " ..
-        "hidden frames per nameplate.",
+        "hidden frames per health bar.",
         ns.MIN_TICK_LINES, ns.MAX_TICK_LINES, 10, "%d",
         function() return ns.db.maxTickLines end,
         function(v)
