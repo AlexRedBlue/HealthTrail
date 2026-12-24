@@ -6,7 +6,7 @@ A lingering **"health lost"** trail for nameplates and unit frames. When a mob t
 
 ## Features
 
-*   **Works with any nameplate addon.** Plater, Platynator, Threat Plates and Blizzard's default nameplates are supported directly; most other nameplate addons are detected automatically.
+*   **Works with any nameplate addon.** Plater, Platynator, Threat Plates and Blizzard's default nameplates are supported directly (including with Smooth Animated Bars' rounded liquid bars); most other nameplate addons are detected automatically.
 
 ![The health trail on a mob's nameplate](https://media.forgecdn.net/attachments/2212/663/wowscrnshot_111426_224114-jpg.jpg)
 
