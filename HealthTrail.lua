@@ -225,6 +225,40 @@ local function ThreatPlatesHealthBar(plate)
     end
 end
 
+-- Smooth Animated Bars draws a liquid over Blizzard's plate bars, cut to the
+-- bar's rounded corners by a mask of its own (Media\PlateMask, stretched over
+-- the whole bar). The square trail and background poked out past those
+-- corners, so with it loaded they take the same mask (and so do the ticks).
+-- Its liquid sits two levels above the bar and its shading three, over ticks
+-- drawn on the bar, so the ticks go on a frame of their own above both
+-- (tickRaise). The liquid's wavy front dips behind the bar's fill edge, which
+-- showed the trail under it, so the trail is only drawn past that edge
+-- (pastFill).
+local SAB_PLATE_MASK = "Interface\\AddOns\\SmoothAnimatedBars\\Media\\PlateMask"
+local SAB_TICK_RAISE = 4
+local plateMasks = {} -- [Blizzard plate bar] = its mask
+
+local function SmoothAnimatedBarsLoaded()
+    local loaded = C_AddOns and C_AddOns.IsAddOnLoaded or IsAddOnLoaded
+    if not loaded then return false end
+    local ok, on = pcall(loaded, "SmoothAnimatedBars")
+    return ok and on and true or false
+end
+
+-- No followRange/followStyle: Blizzard's bars are never hooked.
+local function BlizzardPlateInfo(bar)
+    if not SmoothAnimatedBarsLoaded() then return nil end
+    local mask = plateMasks[bar]
+    if not mask then
+        mask = bar:CreateMaskTexture()
+        mask:SetTexture(SAB_PLATE_MASK, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+        mask:SetAllPoints(bar)
+        plateMasks[bar] = mask
+    end
+    return { layout = "Blizzard (Smooth Animated Bars)", clipMask = mask, pastFill = true,
+             tickRaise = SAB_TICK_RAISE }
+end
+
 -- Known layouts first (checked for visibility, so a hidden Blizzard frame
 -- underneath a replacement addon is ignored).
 -- Returns the bar and optional extras: { layout, bg, clipMask, followRange, followStyle }.
@@ -234,19 +268,18 @@ local function KnownHealthBar(plate)
     if info == true then return nil, nil, true end -- Platynator plate, no health bar shown
     bar, info = ThreatPlatesHealthBar(plate)
     if bar then return bar, info end
-    local candidates = {}
-    if plate.unitFrame then                              -- Plater
-        candidates[#candidates + 1] = plate.unitFrame.healthBar
+    if plate.unitFrame and Usable(plate.unitFrame.healthBar) then -- Plater
+        return plate.unitFrame.healthBar
     end
     -- Blizzard default. Only while it's still on the plate: some addons hide it
     -- by unparenting it, which leaves it "visible" but off screen.
     if plate.UnitFrame and plate.UnitFrame:GetParent() == plate then
-        candidates[#candidates + 1] = plate.UnitFrame.healthBar
-        local c = plate.UnitFrame.HealthBarsContainer
-        if c then candidates[#candidates + 1] = c.healthBar end
-    end
-    for _, bar in ipairs(candidates) do
-        if Usable(bar) then return bar end
+        local bar = plate.UnitFrame.healthBar
+        if not Usable(bar) then
+            local c = plate.UnitFrame.HealthBarsContainer
+            bar = c and c.healthBar
+        end
+        if Usable(bar) then return bar, BlizzardPlateInfo(bar) end
     end
 end
 
@@ -372,7 +405,15 @@ local function LineLayer(host)
     return "ARTWORK", 7
 end
 
-local function GetTicks(host, clipMask)
+-- Lines on their own frame (info.tickRaise) take its top layer instead.
+local function TickLayer(ticks, host)
+    if ticks.top then return "OVERLAY", 7 end
+    return LineLayer(host)
+end
+
+-- raise: draw the lines on a frame this many levels above the bar, for an
+-- addon that covers the bar with frames of its own (Smooth Animated Bars).
+local function GetTicks(host, clipMask, raise)
     local ticks = hostTicks[host]
     if ticks and ticks.clipMask ~= clipMask then
         -- Layout changed for this bar: swap the shape mask on existing lines.
@@ -393,8 +434,15 @@ local function GetTicks(host, clipMask)
         -- clipMask: the host's own bar-shape mask (e.g. Platynator's rounded
         -- borders), so lines don't poke out past the corners.
         ticks = { holder = holder, mask = mask, clipMask = clipMask, lines = {} }
+        if raise then
+            ticks.top = CreateFrame("Frame", nil, host)
+            ticks.top:SetAllPoints(host)
+        end
         hostTicks[host] = ticks
     end
+    -- The bar's level can change while it's pooled, so set it each time.
+    local level = ticks.top and Plain(host:GetFrameLevel())
+    if level and raise then ticks.top:SetFrameLevel(level + raise) end
     return ticks
 end
 
@@ -406,8 +454,8 @@ local function GetLine(ticks, host, i)
         bar:SetStatusBarTexture(WHITE)
         bar:SetStatusBarColor(0, 0, 0, 0) -- invisible; only its fill edge is used
         local fill = bar:GetStatusBarTexture()
-        local layer, sublevel = LineLayer(host)
-        local tex = host:CreateTexture(nil, layer, nil, sublevel)
+        local layer, sublevel = TickLayer(ticks, host)
+        local tex = (ticks.top or host):CreateTexture(nil, layer, nil, sublevel)
         tex:SetTexture(WHITE) -- a file texture (not a color texture) so the mask applies
         tex:AddMaskTexture(ticks.mask)
         if ticks.clipMask then tex:AddMaskTexture(ticks.clipMask) end
@@ -488,7 +536,7 @@ local function SetupTicks(t, unit)
         end
     end
     deferredTicks[t] = nil
-    local ticks = GetTicks(host, t.info and t.info.clipMask)
+    local ticks = GetTicks(host, t.info and t.info.clipMask, t.info and t.info.tickRaise)
     t.tickTier = tier
 
     -- Re-anchor each time: some addons swap the fill texture when restyling.
@@ -500,7 +548,7 @@ local function SetupTicks(t, unit)
         if i > tier.lines then line.bar:Hide(); line.tex:Hide() end
     end
     -- The fill's layer can change with a restyle; keep lines just above it.
-    local layer, sublevel = LineLayer(host)
+    local layer, sublevel = TickLayer(ticks, host)
     for i = 1, tier.lines do
         local line = GetLine(ticks, host, i)
         line.tex:SetDrawLayer(layer, sublevel)
@@ -732,6 +780,41 @@ local function HostTrailTexture(t)
     return tex
 end
 
+-- For info.pastFill: a texture covering the (invisible) trail bar's fill, in a
+-- frame clipped to the part of the bar past the host's fill edge, so it only
+-- shows where the trail is ahead of current health. Placed by the game, so it
+-- never reads health.
+local function PastFillTexture(t)
+    local past = t.past
+    if not past then
+        local clip = CreateFrame("Frame", nil, t.bar)
+        clip:SetClipsChildren(true)
+        local holder = CreateFrame("Frame", nil, clip)
+        holder:SetAllPoints(t.bar)
+        local tex = holder:CreateTexture(nil, "ARTWORK")
+        tex:SetTexture(WHITE) -- a file texture (not a color texture) so masks apply
+        tex:SetAllPoints(t.bar:GetStatusBarTexture())
+        past = { clip = clip, holder = holder, tex = tex }
+        t.past = past
+    end
+    local host = t.host
+    past.clip:ClearAllPoints()
+    past.clip:SetPoint("TOPLEFT", host:GetStatusBarTexture() or host, "TOPRIGHT")
+    past.clip:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT")
+    -- Children start a level above their parent; keep them at the trail's.
+    local level = Plain(t.bar:GetFrameLevel())
+    if level then
+        past.clip:SetFrameLevel(level)
+        past.holder:SetFrameLevel(level)
+    end
+    if past.mask ~= t.clipMask then
+        if past.mask then past.tex:RemoveMaskTexture(past.mask) end
+        if t.clipMask then past.tex:AddMaskTexture(t.clipMask) end
+        past.mask = t.clipMask
+    end
+    return past.tex
+end
+
 -- Show or hide the trail itself (its group's trail setting). With the trail
 -- off, a trail bar keeps its background (it stands in for the host's hidden
 -- one) but its fill is invisible.
@@ -744,10 +827,19 @@ local function ShowTrailFill(t)
         local tex = HostTrailTexture(t)
         tex:SetColorTexture(unpack(db.trailColor))
         tex:SetShown(on)
+        if t.past then t.past.tex:Hide() end
+    elseif t.info and t.info.pastFill then
+        fill:SetAlpha(0)       -- the trail bar only positions the texture
+        t.bar.bg:SetAlpha(1)
+        local tex = PastFillTexture(t)
+        tex:SetVertexColor(unpack(db.trailColor))
+        tex:SetShown(on)
+        if t.hostTex then t.hostTex:Hide() end
     else
         fill:SetAlpha(on and 1 or 0)
         t.bar.bg:SetAlpha(1)
         if t.hostTex then t.hostTex:Hide() end
+        if t.past then t.past.tex:Hide() end
     end
 end
 

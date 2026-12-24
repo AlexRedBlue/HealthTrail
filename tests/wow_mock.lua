@@ -105,6 +105,7 @@ function Frame:CreateMaskTexture()
     return t
 end
 function Frame:SetFrameStrata(s) self._strata = s end
+function Frame:SetClipsChildren(on) self._clips = on and true or false end
 function Frame:GetFrameStrata() return self._strata end
 function Frame:SetFrameLevel(l) self._level = l end
 function Frame:GetFrameLevel() return self._level end
@@ -167,6 +168,7 @@ function M.reset()
     M.inCombat = false
     M.printed = {}
     M.bars = {}        -- { bar, unitOf }: host bars Blizzard would keep in step with a unit
+    M.addons = {}      -- [addon name] = true for other addons that are loaded
 
     -- Saved variables start empty, like a new character.
     _G.HealthTrailDB, _G.HealthTrailCharDB = nil, nil
@@ -213,6 +215,10 @@ function M.reset()
     _G.UnitIsPlayer = function(unit) return U(unit) and U(unit).isPlayer or false end
     _G.UnitClassification = function(unit) return U(unit) and U(unit).classification or "normal" end
     _G.UnitLevel = function(unit) return U(unit) and U(unit).level or 1 end
+
+    _G.C_AddOns = {
+        IsAddOnLoaded = function(name) return M.addons[name] or false end,
+    }
 
     _G.C_NamePlate = {
         GetNamePlateForUnit = function(unit) return M.plates[unit] end,

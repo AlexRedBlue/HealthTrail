@@ -185,6 +185,79 @@ return function(test)
         t.eq(plate.UnitFrame.healthBar.bgTexture:GetAlpha(), 0, "bgTexture alpha")
     end)
 
+    test("with Smooth Animated Bars, nameplate trail and ticks take its rounded plate mask", function(t)
+        t.loadAddon()
+        t.addons.SmoothAnimatedBars = true
+        t.setUnit("nameplate1", 1000, 1000)
+        local plate = t.nameplate("nameplate1")
+        t.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
+        local bar = plate.UnitFrame.healthBar
+        local mask
+        for _, r in ipairs(bar._regions) do
+            if r._type == "MaskTexture" and r._texture == "Interface\\AddOns\\SmoothAnimatedBars\\Media\\PlateMask" then
+                mask = r
+            end
+        end
+        t.ok(mask, "mask made on the bar")
+        local trail = t.trailFor(bar)
+        t.ok(trail.bg._masks[mask], "trail background masked")
+        t.eq(trail.bg:GetAlpha(), 1, "trail background shown")
+
+        -- Its liquid covers the bar from two levels up and its shading from
+        -- three, so the ticks are on a frame of their own above both.
+        local top, masked, ticks = nil, 0, 0
+        for _, child in ipairs({ bar:GetChildren() }) do
+            for _, r in ipairs(child._regions) do
+                if r._type == "Texture" and r._texture == "Interface\\Buttons\\WHITE8X8" and r._shown then
+                    top = child
+                    ticks = ticks + 1
+                    if r._masks[mask] then masked = masked + 1 end
+                end
+            end
+        end
+        t.ok(ticks > 0, "ticks shown")
+        t.eq(masked, ticks, "every tick masked")
+        t.eq(t.visibleTicks(bar), 0, "no ticks left on the bar itself")
+        t.eq(top:GetFrameLevel(), bar:GetFrameLevel() + 4, "ticks frame above the liquid and shading")
+
+        -- The trail is only drawn past the bar's fill edge, in a clipping
+        -- frame, so the liquid's wavy front never shows it underneath.
+        t.eq(trail:GetStatusBarTexture():GetAlpha(), 0, "trail bar's own fill hidden")
+        local clip
+        for _, child in ipairs({ trail:GetChildren() }) do
+            if child._clips then clip = child end
+        end
+        t.ok(clip, "clipping frame on the trail")
+        local p1, p2 = clip._points[1], clip._points[2]
+        t.eq(p1[2], bar:GetStatusBarTexture(), "clip starts at the bar's fill")
+        t.eq(p1[3], "TOPRIGHT", "at the fill's right edge")
+        t.eq(p2[2], bar, "clip ends at the bar's end")
+        t.eq(clip:GetFrameLevel(), trail:GetFrameLevel(), "clip at the trail's level")
+        local holder = clip:GetChildren()
+        local tex = holder._regions[1]
+        t.eq(tex._points[1][2], trail:GetStatusBarTexture(), "texture follows the trail's fill")
+        t.ok(tex._masks[mask], "trail texture masked")
+        t.ok(tex:IsShown(), "trail texture shown")
+
+        -- The plate is reused: the same mask, not a new one each time.
+        t.fire("NAME_PLATE_UNIT_REMOVED", "nameplate1")
+        t.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
+        local count = 0
+        for _, r in ipairs(bar._regions) do
+            if r._texture == mask._texture then count = count + 1 end
+        end
+        t.eq(count, 1, "one mask per bar")
+    end)
+
+    test("without Smooth Animated Bars, nameplate trail stays unmasked", function(t)
+        t.loadAddon()
+        t.setUnit("nameplate1", 1000, 1000)
+        local plate = t.nameplate("nameplate1")
+        t.fire("NAME_PLATE_UNIT_ADDED", "nameplate1")
+        local trail = t.trailFor(plate.UnitFrame.healthBar)
+        t.eq(next(trail:GetStatusBarTexture()._masks), nil, "trail fill unmasked")
+    end)
+
     test("nameplates off (trail and ticks): nothing on new nameplates", function(t)
         local ns = t.loadAddon()
         ns.SetFrameGroup("nameplates", false)
