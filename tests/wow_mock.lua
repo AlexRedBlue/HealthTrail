@@ -105,7 +105,6 @@ function Frame:CreateMaskTexture()
     return t
 end
 function Frame:SetFrameStrata(s) self._strata = s end
-function Frame:SetClipsChildren(on) self._clips = on and true or false end
 function Frame:GetFrameStrata() return self._strata end
 function Frame:SetFrameLevel(l) self._level = l end
 function Frame:GetFrameLevel() return self._level end

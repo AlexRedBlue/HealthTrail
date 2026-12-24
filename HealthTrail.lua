@@ -232,8 +232,8 @@ end
 -- Its liquid sits two levels above the bar and its shading three, over ticks
 -- drawn on the bar, so the ticks go on a frame of their own above both
 -- (tickRaise). The liquid's wavy front dips behind the bar's fill edge, which
--- showed the trail under it, so the trail is only drawn past that edge
--- (pastFill).
+-- showed the trail under it, so the trail is masked to the part past that
+-- edge (pastFill).
 local SAB_PLATE_MASK = "Interface\\AddOns\\SmoothAnimatedBars\\Media\\PlateMask"
 local SAB_TICK_RAISE = 4
 local plateMasks = {} -- [Blizzard plate bar] = its mask
@@ -600,6 +600,31 @@ local function SetTrailClipMask(t, mask)
     t.clipMask = mask
 end
 
+-- For info.pastFill: a mask on the trail's fill covering only the part of the
+-- bar past the host's fill edge, so the trail shows only where it's ahead of
+-- current health. Anchored to the host's fill, like the ticks' mask, so it
+-- never reads health. The edge is never past the bar's end, so the mask never
+-- turns inside out.
+local function SetTrailPastMask(t, on)
+    local fill, mask = t.bar:GetStatusBarTexture(), t.pastMask
+    if not on then
+        if mask and t.pastMaskOn then fill:RemoveMaskTexture(mask) end
+        t.pastMaskOn = false
+        return
+    end
+    if not mask then
+        mask = t.bar:CreateMaskTexture()
+        mask:SetTexture(WHITE, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+        t.pastMask = mask
+    end
+    local host = t.host
+    mask:ClearAllPoints()
+    mask:SetPoint("TOPLEFT", host:GetStatusBarTexture() or host, "TOPRIGHT")
+    mask:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT")
+    if not t.pastMaskOn then fill:AddMaskTexture(mask) end
+    t.pastMaskOn = true
+end
+
 -- Put the trail directly behind its host bar (same size, strata, one level down).
 local function PlaceTrail(t)
     local bar, host = t.bar, t.host
@@ -726,6 +751,7 @@ local function GetTrail(owner, host, info)
     hostTrail[host] = t
     HookHost(host, info)
     SetTrailClipMask(t, info and info.clipMask)
+    SetTrailPastMask(t, info and info.pastFill)
     PlaceTrail(t)
     return t
 end
@@ -780,41 +806,6 @@ local function HostTrailTexture(t)
     return tex
 end
 
--- For info.pastFill: a texture covering the (invisible) trail bar's fill, in a
--- frame clipped to the part of the bar past the host's fill edge, so it only
--- shows where the trail is ahead of current health. Placed by the game, so it
--- never reads health.
-local function PastFillTexture(t)
-    local past = t.past
-    if not past then
-        local clip = CreateFrame("Frame", nil, t.bar)
-        clip:SetClipsChildren(true)
-        local holder = CreateFrame("Frame", nil, clip)
-        holder:SetAllPoints(t.bar)
-        local tex = holder:CreateTexture(nil, "ARTWORK")
-        tex:SetTexture(WHITE) -- a file texture (not a color texture) so masks apply
-        tex:SetAllPoints(t.bar:GetStatusBarTexture())
-        past = { clip = clip, holder = holder, tex = tex }
-        t.past = past
-    end
-    local host = t.host
-    past.clip:ClearAllPoints()
-    past.clip:SetPoint("TOPLEFT", host:GetStatusBarTexture() or host, "TOPRIGHT")
-    past.clip:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT")
-    -- Children start a level above their parent; keep them at the trail's.
-    local level = Plain(t.bar:GetFrameLevel())
-    if level then
-        past.clip:SetFrameLevel(level)
-        past.holder:SetFrameLevel(level)
-    end
-    if past.mask ~= t.clipMask then
-        if past.mask then past.tex:RemoveMaskTexture(past.mask) end
-        if t.clipMask then past.tex:AddMaskTexture(t.clipMask) end
-        past.mask = t.clipMask
-    end
-    return past.tex
-end
-
 -- Show or hide the trail itself (its group's trail setting). With the trail
 -- off, a trail bar keeps its background (it stands in for the host's hidden
 -- one) but its fill is invisible.
@@ -827,19 +818,10 @@ local function ShowTrailFill(t)
         local tex = HostTrailTexture(t)
         tex:SetColorTexture(unpack(db.trailColor))
         tex:SetShown(on)
-        if t.past then t.past.tex:Hide() end
-    elseif t.info and t.info.pastFill then
-        fill:SetAlpha(0)       -- the trail bar only positions the texture
-        t.bar.bg:SetAlpha(1)
-        local tex = PastFillTexture(t)
-        tex:SetVertexColor(unpack(db.trailColor))
-        tex:SetShown(on)
-        if t.hostTex then t.hostTex:Hide() end
     else
         fill:SetAlpha(on and 1 or 0)
         t.bar.bg:SetAlpha(1)
         if t.hostTex then t.hostTex:Hide() end
-        if t.past then t.past.tex:Hide() end
     end
 end
 
