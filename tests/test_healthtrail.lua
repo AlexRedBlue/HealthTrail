@@ -220,24 +220,22 @@ return function(test)
         t.eq(t.visibleTicks(bar), 0, "no ticks left on the bar itself")
         t.eq(top:GetFrameLevel(), bar:GetFrameLevel() + 4, "ticks frame above the liquid and shading")
 
-        -- The trail is only drawn past the bar's fill edge, in a clipping
-        -- frame, so the liquid's wavy front never shows it underneath.
-        t.eq(trail:GetStatusBarTexture():GetAlpha(), 0, "trail bar's own fill hidden")
-        local clip
-        for _, child in ipairs({ trail:GetChildren() }) do
-            if child._clips then clip = child end
+        -- The trail's fill is masked to the part past the bar's fill edge, so
+        -- the liquid's wavy front never shows it underneath.
+        local fill = trail:GetStatusBarTexture()
+        t.eq(fill:GetAlpha(), 1, "trail fill shown")
+        t.ok(fill._masks[mask], "trail fill masked to the plate shape")
+        local past
+        for m in pairs(fill._masks) do
+            if m ~= mask then past = m end
         end
-        t.ok(clip, "clipping frame on the trail")
-        local p1, p2 = clip._points[1], clip._points[2]
-        t.eq(p1[2], bar:GetStatusBarTexture(), "clip starts at the bar's fill")
+        t.ok(past, "trail fill has a second mask")
+        t.eq(past:GetParent(), trail, "on the trail bar")
+        local p1, p2 = past._points[1], past._points[2]
+        t.eq(p1[2], bar:GetStatusBarTexture(), "mask starts at the bar's fill")
         t.eq(p1[3], "TOPRIGHT", "at the fill's right edge")
-        t.eq(p2[2], bar, "clip ends at the bar's end")
-        t.eq(clip:GetFrameLevel(), trail:GetFrameLevel(), "clip at the trail's level")
-        local holder = clip:GetChildren()
-        local tex = holder._regions[1]
-        t.eq(tex._points[1][2], trail:GetStatusBarTexture(), "texture follows the trail's fill")
-        t.ok(tex._masks[mask], "trail texture masked")
-        t.ok(tex:IsShown(), "trail texture shown")
+        t.eq(p2[2], bar, "mask ends at the bar's end")
+        t.eq(trail.bg._masks[past], nil, "background not cut by it")
 
         -- The plate is reused: the same mask, not a new one each time.
         t.fire("NAME_PLATE_UNIT_REMOVED", "nameplate1")
